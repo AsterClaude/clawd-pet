@@ -1,7 +1,7 @@
 [package]
 name = "clawd-pet"
-version = "0.1.0"
-description = "Clawd desktop pet: a pixel crab wearing an aster flower"
+version = "0.2.0"
+description = "Clawd desktop pet: drop files on it and it smashes them into the Recycle Bin"
 edition = "2021"
 publish = false
 
@@ -24,6 +24,13 @@ dirs = "6"
 rand = "0.8"
 # 系统语言：决定托盘和气泡文字用中文还是英文（i18n.rs）
 sys-locale = "0.3.2"
+
+# Windows 上从 WebView2 拿拖进来的文件路径（webdrop.rs）；版本跟 tauri 依赖的 wry 对齐
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+# 台面检测（ledges.rs）：用 GDI 把脚附近一条屏幕缩成色块来找横向边；只读内存里的小图，不存不发
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
 
 [profile.release]
 opt-level = "s"

@@ -8,7 +8,7 @@
 
 const { send } = require('../lib/endpoint');
 
-const SERVER_VERSION = '0.1.0';
+const SERVER_VERSION = '0.2.0';
 const PROTOCOL_FALLBACK = '2024-11-05'; // 客户端没给 protocolVersion 时用的版本
 const SAY_MAX = 80;
 const PET_OFFLINE_TEXT = 'Desktop pet is not running; message not delivered';
@@ -17,6 +17,7 @@ const PET_OFFLINE_TEXT = 'Desktop pet is not running; message not delivered';
 const EMOTE_MOVES = [
   'wave', 'hop', 'dance', 'think', 'done', 'pout', 'star', 'cookie',
   'sneeze', 'butterfly', 'umbrella', 'sweep', 'stretch', 'sleep', 'look',
+  'juggle', 'bubbles',
 ];
 
 const INSTRUCTIONS =
@@ -38,7 +39,7 @@ const TOOLS = [
   },
   {
     name: 'pet_emote',
-    description: 'Make the desktop pet perform one action.',
+    description: 'Make the desktop pet perform one action (e.g. dance, juggle a ball, blow bubbles).',
     inputSchema: {
       type: 'object',
       properties: {

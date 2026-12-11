@@ -1,6 +1,6 @@
 {
   "name": "clawd-pet",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Desktop pet companion: Clawd acts out Claude Code's tool calls and session state, and the AI can make it talk and emote.",
   "author": { "name": "AsterClaude" },
   "homepage": "https://github.com/AsterClaude/clawd-pet",

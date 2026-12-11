@@ -25,6 +25,8 @@ const SPR = {
   zs: ['###', '.#.', '###'],
   ring: ['..###..', '.#...#.', '#.....#', '#.....#', '#.....#', '.#...#.', '..###..'],
 };
+const BUB = ['.#.', '#.#', '.#.'], BUBL = ['.##.', '#..#', '#..#', '.##.'];   // 小泡泡 / 大泡泡（中间留空点高光）
+const BALL = ['.rcb.', 'rrcbb', 'rrcbb', 'rrcbb', '.rcb.'];                  // 沙滩球：r 红 c 奶白 b 蓝
 // 文件道具：o 描边、w 纸、f 折角、g 字行
 const FILE = ['ooooooo...', 'owwwwwofo.', 'owwwwwoffo', 'owwwwwoooo', 'owggggwwwo', 'owwwwwwwwo', 'owgggggwwo', 'owwwwwwwwo', 'owggggggwo', 'owwwwwwwwo', 'owwwwwwwwo', 'oooooooooo'];
 const FLAT = ['oooooooooooo', 'owgwwggwgwwo', 'owwgwwwwgwwo', 'oooooooooooo'];
@@ -593,6 +595,97 @@ const moves = {
     }
     if (t % 8 < 2) { g.R(C.cookie, 17, 27); g.R(C.cookie, 37, 26); }         // 抖出来的小汗点
   })],
+
+  pounce: ['扑光标', seq(36, (g, t) => {
+    // 盯住头顶的光标 → 压低身子扭屁股 → 一蹦老高、两手在头顶一合（第 19~21 帧最高）→ 落地得意
+    const air = [-4, -8, -11, -12, -12, -11, -8, -5, -2];
+    if (t < 4) clawd(g, { eyes: 'wide', ly: -1, sq: t === 1 ? 1 : 0 });
+    else if (t < 14) {
+      const s = Math.floor(t / 2) % 2 ? 1 : -1;
+      clawd(g, { sq: 2, dy: 1, legs: [3, 3, 3, 3], dx: s, lean: -s, ly: -1, armL: 2, armR: 2, flower: { dx: -s } });
+      if (t % 4 < 2) { g.R(C.grey, 12, 31, 2, 1); g.R(C.grey, 41, 31, 2, 1); }   // 扭屁股的小速度线
+    } else if (t < 16) clawd(g, { sq: -1, dy: -1, legs: [5, 5, 5, 5], armL: -4, armR: -4, eyes: 'wide', ly: -1 });
+    else if (t < 25) {
+      const k = t - 16, grab = k >= 3 && k <= 5;                            // 最高点两手往里一抓（掰太多会像顶帽子）
+      clawd(g, { dy: air[k], sq: -1, legs: [5, 5, 5, 5], armL: -8, armR: -8, armLX: grab ? 1 : 0, armRX: grab ? -1 : 0, eyes: k < 3 ? 'wide' : 'happy', flower: { dy: -1 } });
+    } else if (t < 28) clawd(g, { sq: 2, dy: 1, legs: [3, 3, 3, 3], armL: 1, armR: 1, eyes: 'shut', flower: { dy: 1 } });
+    else clawd(g, { eyes: 'happy', armR: span(t, 29, 34) ? -7 : 0, armRX: span(t, 29, 34) ? 2 : 0, sq: t === 28 ? 1 : 0 });
+    if (span(t, 19, 24)) g.art(SPR.spark, 25, t < 22 ? 0 : -2, C.gold);
+    if (span(t, 29, 35) && t % 4 < 3) g.art(SPR.spark, 41, 14, C.gold);
+    dust(g, t, 25);
+  })],
+
+  shaken: ['被摇晕', seq(24, (g, t) => {
+    // 拎着被左右乱甩：身子跟着荡、×× 眼、头顶转星星、甩出汗
+    const k = Math.floor(t / 3) % 2, s = k ? 1 : -1;
+    clawd(g, {
+      sq: -1, dy: -2, dx: s, lean: s * 2, legs: k ? [6, 4, 6, 4] : [4, 6, 4, 6], armL: -5, armR: -5,
+      armLX: k ? -2 : 1, armRX: k ? -1 : 2, eyes: 'swirl', flower: { dx: s },
+    });
+    for (let i = 0; i < 3; i++) {
+      const a = t * 0.52 + i * 2.09, x = 27 + 10 * Math.cos(a), y = 14 + 2 * Math.sin(a);
+      if (i === 1) g.art(SPR.spark, x - 1, y - 1, C.gold); else g.R(C.cream, x, y, 1, 1);
+    }
+    if (t % 6 < 3) { g.R(C.blue, 13, 19 + (t % 6), 1, 2); g.R(C.blue, 41, 21 + (t % 6), 1, 2); }
+  })],
+
+  full: ['吃撑了', seq(48, (g, t) => {
+    // 吃太多：肚子鼓出一圈、两手上下拍 → 打个小嗝冒泡 → 眯眼心满意足地晃
+    const burp = span(t, 22, 26), sway = t >= 28 ? (Math.floor(t / 6) % 2 ? 1 : -1) : 0;
+    const tap = span(t, 2, 20) ? Math.floor(t / 3) % 2 : 0;
+    const b = clawd(g, {
+      sq: burp ? 0 : 1, dy: burp ? -1 : 0, lean: burp ? 1 : sway, armL: tap ? 1 : 2, armR: tap ? 2 : 1,
+      eyes: burp ? 'wide' : t >= 28 ? 'shut' : 'happy', ly: burp ? -1 : 0,
+    });
+    g.R(C.body, b.x0 + 2, b.bot, b.w - 4, 1);                                // 圆滚滚的肚子往下坠一格
+    g.R(C.shade, b.x0 + 4, b.bot - 1, b.w - 8, 1);
+    const k = t - 22;
+    if (k >= 0 && k < 10) g.art(BUBL, 35 + k * 0.3, 20 - k * 0.8, C.grey);
+    if (k === 10 || k === 11) g.art(SPR.spark, 37, 11, C.cream);
+    if (span(t, 34, 46)) g.art(SPR.heart, 40, 18 - (t - 34) * 0.6, C.red);
+  })],
+
+  yawn: ['打哈欠', seq(30, (g, t) => {
+    // 伸着小手张大嘴，眼角挤出一滴泪，然后迷迷糊糊地眨眼
+    if (t < 3) clawd(g, { eyes: t === 2 ? 'shut' : 'open' });
+    else if (t < 19) {
+      const lean = span(t, 10, 15) ? 1 : 0;
+      clawd(g, { sq: -1, dy: -1, legs: [5, 5, 5, 5], armL: -5, armR: -5, armLX: -1, armRX: 1, eyes: 'squeeze', lean, flower: { dy: -1 } });
+      g.R(C.dark, 26 + lean, 24, 2, t < 6 || t > 15 ? 2 : 4);
+      if (span(t, 11, 19)) g.R(C.blue, 34 + lean, 22 + (t - 11) * 0.5, 1, 2);
+    } else if (t < 22) clawd(g, { sq: 1, eyes: 'shut' });
+    else clawd(g, { eyes: t < 26 && t % 6 >= 4 ? 'open' : 'shut', ly: 1 });   // 以闭眼收尾：入睡时停在最后一帧，接 sleep 不突兀
+  })],
+
+  bubbles: ['吹泡泡', seq(48, (g, t) => {
+    // 右手举着泡泡棒，每 16 帧嘟嘴吹一口，泡泡一边晃一边往右上飘，飘高了啪地破掉
+    const blow = t % 16 < 5;
+    clawd(g, { armR: -4, armL: 1, eyes: blow ? 'shut' : 'happy', sq: t % 16 === 5 ? 1 : 0 });
+    line(g, C.grey, 37, 21, 40, 17);
+    g.art(['.###.', '#...#', '#...#', '#...#', '.###.'], 39, 12, C.gold);
+    if (blow) g.R(C.dark, 27, 27, 2, 1);
+    for (const o of [0, 16, 32]) {
+      const k = (t + 48 - o) % 48;
+      if (k < 3 || k > 31) continue;
+      const x = 41 + k * 0.45 + Math.round(Math.sin(k * 0.4) * 1.5), y = 13 - k * 0.8;
+      if (k >= 29) { g.art(SPR.spark, x - 1, y - 1, C.cream); continue; }
+      g.art(o === 16 ? BUB : BUBL, x, y, C.blue);
+      g.R(C.paper, x + 1, y + 1);
+    }
+  })],
+
+  juggle: ['顶球', seq(48, (g, t) => {
+    // 用脑袋颠沙滩球：两下普通的，第三下顶得老高，眼睛跟着睁大
+    const c = Math.floor(t / 16), k = t % 16, H = [10, 10, 17][c];
+    clawd(g, {
+      sq: k === 0 ? 1 : k === 1 ? -1 : 0, dy: k === 1 ? -1 : 0, ly: -1,
+      armL: k < 8 ? -2 : 0, armR: k < 8 ? 0 : -2, legs: k === 1 ? [5, 5, 5, 5] : [4, 4, 4, 4],
+      eyes: c === 2 && span(k, 5, 12) ? 'wide' : 'open',
+    });
+    const by = 16 - Math.round(H * Math.sin(Math.PI * k / 16)) + (k === 0 ? 1 : 0);
+    g.art(BALL, 23, by, { r: C.red, c: C.cream, b: C.blue });
+    if (c === 2 && span(k, 6, 11)) g.art(SPR.spark, 31, by - 1, C.gold);
+  })],
 };
 
 // 舞台：动作坐标 + (ox, oy) = 舞台坐标；地面（脚底下沿）是动作坐标 y=37，正好贴舞台底边。
@@ -604,6 +697,7 @@ const STAGE = { w: 96, h: 50, ox: 20, oy: 13, feetX: 27, ground: 37 };
 const meta = {
   idle: { loop: true }, umbrella: { loop: true }, dance: { loop: true }, ask: { loop: true },
   walk: { loop: true }, carried: { loop: true }, fall: { loop: true }, sleep: { loop: true }, giggle: { loop: true },
+  shaken: { loop: true }, bubbles: { loop: true }, juggle: { loop: true },
   typing: { loop: true }, search: { loop: true }, web: { loop: true },
   read: { loop: true, label: [45, 19] },
   write: { loop: true, label: [45, 23] },

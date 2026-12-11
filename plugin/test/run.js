@@ -21,6 +21,7 @@ const TOKEN = 'a'.repeat(32);
 const EMOTE_MOVES = [
   'wave', 'hop', 'dance', 'think', 'done', 'pout', 'star', 'cookie',
   'sneeze', 'butterfly', 'umbrella', 'sweep', 'stretch', 'sleep', 'look',
+  'juggle', 'bubbles',
 ];
 const TMP_ROOT = process.env.CLAWD_PET_TEST_TMP || os.tmpdir();
 
@@ -515,7 +516,7 @@ test('MCP：握手、tools/list、tools/call、错误处理', async () => {
       assert.strictEqual(init.result.protocolVersion, '2025-06-18', '回显客户端版本');
       assert.deepStrictEqual(init.result.capabilities, { tools: {} });
       assert.strictEqual(init.result.serverInfo.name, 'clawd-pet');
-      assert.strictEqual(init.result.serverInfo.version, '0.1.0');
+      assert.strictEqual(init.result.serverInfo.version, '0.2.0');
       assert.ok(init.result.instructions.includes('pet_say'));
       mcp.notify('notifications/initialized', {});
 

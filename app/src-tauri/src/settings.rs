@@ -16,11 +16,13 @@ pub struct Settings {
     pub scale: u8,
     /// 安静模式：忽略所有 AI 事件
     pub quiet: bool,
+    /// 台面：允许站到屏幕上的横条（窗口上沿等）上。会定时读取脚附近一小条屏幕的色块，不存不发
+    pub ledges: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { scale: 3, quiet: false }
+        Settings { scale: 3, quiet: false, ledges: true }
     }
 }
 
