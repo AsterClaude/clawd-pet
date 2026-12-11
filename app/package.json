@@ -1,0 +1,14 @@
+{
+  "name": "clawd-pet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Clawd desktop pet: a pixel crab wearing an aster flower",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "test": "node scripts/test-logic.js"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

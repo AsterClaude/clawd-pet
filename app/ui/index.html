@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Clawd Pet</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; user-select: none; -webkit-user-select: none; }
+  body { position: relative; font: 12px/14px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; cursor: default; }
+  canvas { position: absolute; left: 0; top: 48px; image-rendering: pixelated; }
+  /* 气泡区在窗口顶部 48px，底边留 8px 给小尖角 */
+  /* bottom 相对整个窗口算：气泡底边落在 y=40（窗口高 - 40），不能写 8px，那会掉到窗口最底下被螃蟹挡住 */
+  #bubble { position: absolute; bottom: calc(100% - 40px); display: none; box-sizing: border-box; max-width: calc(100% - 8px);
+    padding: 3px 6px; background: #fff; color: #2a2623; border: 2px solid #2a2623; border-radius: 4px;
+    box-shadow: 0 2px 0 #2a2623; pointer-events: none; overflow: hidden; }
+  #bubble span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; word-break: break-all; }
+  #tail { position: absolute; top: 42px; display: none; width: 0; height: 0; pointer-events: none;
+    border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid #2a2623; }
+  #tail::after { content: ""; position: absolute; left: -3px; top: -7px; border-left: 3px solid transparent; border-right: 3px solid transparent; border-top: 5px solid #fff; }
+  #tag { position: absolute; display: none; max-width: 120px; padding: 0 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font-size: 10px; line-height: 12px; background: #fff8e6; color: #2a2623; border: 1px solid #2a2623; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="bubble"><span id="bubbleText"></span></div>
+<div id="tail"></div>
+<canvas id="c"></canvas>
+<div id="tag"></div>
+<script src="art.js"></script>
+<script src="logic.js"></script>
+<script src="boot.js"></script>
+</body>
+</html>

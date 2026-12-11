@@ -1,0 +1,606 @@
+'use strict';
+// 零依赖测试：node plugin/test/run.js
+// 全过输出 ok 并以 0 退出；有失败列出测试名并以非 0 退出。
+// 临时文件放在 CLAWD_PET_TEST_TMP（没设就用系统临时目录），测完删掉。
+
+const assert = require('assert');
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const PLUGIN_DIR = path.resolve(__dirname, '..');
+const NOTIFY = path.join(PLUGIN_DIR, 'scripts', 'notify.js');
+const SERVER = path.join(PLUGIN_DIR, 'mcp', 'server.js');
+const { toEvent } = require(NOTIFY);
+const endpoint = require(path.join(PLUGIN_DIR, 'lib', 'endpoint.js'));
+
+const TOKEN = 'a'.repeat(32);
+// 与 docs/PROTOCOL.md「AI 可点播的动作」一致。这里写死一份，用来发现有人改了 server.js 却没改协议。
+const EMOTE_MOVES = [
+  'wave', 'hop', 'dance', 'think', 'done', 'pout', 'star', 'cookie',
+  'sneeze', 'butterfly', 'umbrella', 'sweep', 'stretch', 'sleep', 'look',
+];
+const TMP_ROOT = process.env.CLAWD_PET_TEST_TMP || os.tmpdir();
+
+const tests = [];
+function test(name, fn) {
+  tests.push({ name, fn });
+}
+
+// ---------- 辅助 ----------
+
+async function withTmp(fn) {
+  fs.mkdirSync(TMP_ROOT, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(TMP_ROOT, 'clawd-pet-test-'));
+  try {
+    return await fn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function writeEndpoint(dir, port, token = TOKEN, pid = process.pid) {
+  const file = path.join(dir, 'endpoint.json');
+  fs.writeFileSync(file, JSON.stringify({ v: 1, port, token, pid }));
+  return file;
+}
+
+// 假桌宠：记录收到的请求；按 token 校验，返回 PROTOCOL 规定的状态码。
+function startFakeDesktop({ hang = false, token = TOKEN } = {}) {
+  const received = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      received.push({ method: req.method, url: req.url, auth: req.headers.authorization || '', body });
+      if (hang) return; // 故意不回应，用来测超时
+      if (req.method !== 'POST' || req.url !== '/event') return void res.writeHead(404).end();
+      if (req.headers.authorization !== `Bearer ${token}`) return void res.writeHead(401).end();
+      try {
+        JSON.parse(body);
+      } catch {
+        return void res.writeHead(400).end();
+      }
+      res.writeHead(204).end();
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({
+      port: server.address().port,
+      received,
+      lastEvent: () => JSON.parse(received[received.length - 1].body),
+      close: () => new Promise((r) => {
+        server.closeAllConnections();
+        server.close(() => r());
+      }),
+    }));
+  });
+}
+
+async function withEndpointEnv(file, fn) {
+  const prev = process.env.CLAWD_PET_ENDPOINT;
+  process.env.CLAWD_PET_ENDPOINT = file;
+  try {
+    return await fn();
+  } finally {
+    if (prev === undefined) delete process.env.CLAWD_PET_ENDPOINT;
+    else process.env.CLAWD_PET_ENDPOINT = prev;
+  }
+}
+
+// 用子进程跑 notify.js，喂 stdin，收集 stdout/stderr/退出码和耗时。
+function runNotify(args, stdin, endpointFile) {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const env = { ...process.env, CLAWD_PET_ENDPOINT: endpointFile };
+    const child = spawn(process.execPath, [NOTIFY, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => { stdout += c; });
+    child.stderr.on('data', (c) => { stderr += c; });
+    // 子进程提前退出时写 stdin 会 EPIPE，这里不关心。
+    child.stdin.on('error', () => {});
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr, ms: Date.now() - started }));
+    child.stdin.end(stdin);
+  });
+}
+
+// 与 MCP 服务器对话：按 id 匹配响应；收到没有对应请求的输出（含非 JSON 行）记进 unmatched，应为空。
+function mcpSession(env) {
+  const child = spawn(process.execPath, [SERVER], {
+    env: { ...process.env, ...env },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const waiting = new Map();
+  const unmatched = [];
+  let buf = '';
+  child.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      if (!line.trim()) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        unmatched.push(line);
+        continue;
+      }
+      const resolve = waiting.get(msg.id);
+      if (resolve) {
+        waiting.delete(msg.id);
+        resolve(msg);
+      } else {
+        unmatched.push(msg);
+      }
+    }
+  });
+  child.stdin.on('error', () => {});
+  return {
+    unmatched,
+    request(id, method, params) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`超时：${method}`)), 3000);
+        waiting.set(id, (msg) => {
+          clearTimeout(timer);
+          resolve(msg);
+        });
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      });
+    },
+    notify(method, params) {
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
+    },
+    close() {
+      child.stdin.end();
+      child.kill();
+    },
+  };
+}
+
+const tool = (tool_name, tool_input, extra = {}) => ({
+  hook_event_name: extra.hook_event_name || 'PreToolUse',
+  session_id: 'a1b2c3d4e5',
+  tool_name,
+  tool_input,
+});
+
+// ---------- toEvent：工具归一化 ----------
+
+test('toEvent：各工具归一化成 action 和 target', () => {
+  const cases = [
+    [tool('Read', { file_path: 'D:\\proj\\src\\a.ts' }), 'read', 'a.ts'],
+    [tool('NotebookRead', { notebook_path: '/x/n.ipynb' }), 'read', 'n.ipynb'],
+    [tool('Edit', { file_path: 'b.md' }), 'write', 'b.md'],
+    [tool('Write', { file_path: '/x/y/c.json' }), 'write', 'c.json'],
+    [tool('MultiEdit', { file_path: 'd.txt' }), 'write', 'd.txt'],
+    [tool('NotebookEdit', { notebook_path: 'nb.ipynb' }), 'write', 'nb.ipynb'],
+    [tool('Grep', { pattern: 'TODO' }), 'search', 'TODO'],
+    [tool('Glob', { pattern: '**/*.ts' }), 'search', '**/*.ts'],
+    [tool('ToolSearch', { query: 'select:Foo' }), 'search', 'select:Foo'],
+    [tool('WebFetch', { url: 'https://example.com/a/b?x=1' }), 'web', 'example.com'],
+    [tool('WebSearch', { query: 'node 24' }), 'web', 'node 24'],
+    [tool('Agent', { description: '查日志' }), 'agent', '查日志'],
+    [tool('Task', { description: '跑测试' }), 'agent', '跑测试'],
+    [tool('mcp__github__create_issue', {}), 'other', ''],
+    [tool('SomeNewTool', {}), 'other', ''],
+    [tool('constructor', {}), 'other', ''],
+    [tool('Bash', { command: 'npm test' }), 'run', 'npm test'],
+    [tool('PowerShell', { command: 'Get-ChildItem' }), 'run', 'Get-ChildItem'],
+    [tool('Bash', { command: 'npm run build\nnpm test' }), 'run', 'npm run build npm test'],
+  ];
+  for (const [input, action, target] of cases) {
+    const ev = toEvent(input);
+    assert.strictEqual(ev.kind, 'tool', `${input.tool_name} kind`);
+    assert.strictEqual(ev.action, action, `${input.tool_name} action`);
+    assert.strictEqual(ev.target, target, `${input.tool_name} target`);
+    assert.strictEqual(ev.tool, input.tool_name);
+    assert.strictEqual(ev.session, 'a1b2c3');
+    assert.strictEqual(ev.v, 1);
+  }
+});
+
+test('toEvent：target 截断到 60 字，run 的命令截断到 40 字', () => {
+  const longName = 'a'.repeat(100) + '.txt';
+  assert.strictEqual(toEvent(tool('Read', { file_path: longName })).target.length, 60);
+  const cmd = 'echo ' + '汉'.repeat(60);
+  const ev = toEvent(tool('Bash', { command: cmd }));
+  assert.strictEqual(ev.action, 'run');
+  assert.strictEqual(Array.from(ev.target).length, 40);
+});
+
+// ---------- toEvent：delete 识别 ----------
+
+test('toEvent：delete 识别与目标路径', () => {
+  const deletes = [
+    ['rm -rf build/out.js', 'out.js'],
+    ['cd x && rm "a b.txt"', 'a b.txt'],
+    ['Remove-Item -Recurse .\\old', 'old'],
+    ['del /q C:\\tmp\\x.log', 'x.log'],
+    ['git rm src/a.ts', 'a.ts'],
+    ['rm /tmp/abs.txt', 'abs.txt'],
+    ['RM -r Dir/', 'Dir'],
+    ['rmdir /s /q build', 'build'],
+    ['erase C:\\x\\y.bak', 'y.bak'],
+    ['rd /s old', 'old'],
+    ['ls && echo done; rm x.txt | cat', 'x.txt'],
+    ['ri -Force gone.log', 'gone.log'],
+    ['unlink node_modules/.cache', '.cache'],
+    ['rm', ''],
+  ];
+  for (const [command, target] of deletes) {
+    const ev = toEvent(tool('Bash', { command }));
+    assert.strictEqual(ev.action, 'delete', `delete: ${command}`);
+    assert.strictEqual(ev.target, target, `target: ${command}`);
+  }
+});
+
+test('toEvent：不是删除的命令不误判', () => {
+  const notDelete = [
+    ['echo rm', 'echo rm'],
+    ['npm run rm-cache', 'npm run rm-cache'],
+    ['git remove foo', 'git remove foo'],
+  ];
+  for (const [command, target] of notDelete) {
+    const ev = toEvent(tool('Bash', { command }));
+    assert.strictEqual(ev.action, 'run', `run: ${command}`);
+    assert.strictEqual(ev.target, target);
+  }
+});
+
+// ---------- toEvent：hook 生命周期 ----------
+
+test('toEvent：各 hook 事件', () => {
+  const base = { session_id: 'zzzzzzzz1' };
+  assert.deepStrictEqual(
+    toEvent({ ...base, hook_event_name: 'PostToolUseFailure', tool_name: 'Bash' }),
+    { v: 1, kind: 'fail', tool: 'Bash', session: 'zzzzzz' },
+  );
+  assert.deepStrictEqual(
+    toEvent({ ...base, hook_event_name: 'Notification', notification_type: 'permission_prompt' }),
+    { v: 1, kind: 'notify', type: 'permission', session: 'zzzzzz' },
+  );
+  assert.deepStrictEqual(
+    toEvent({ ...base, hook_event_name: 'Notification', notification_type: 'idle_prompt' }),
+    { v: 1, kind: 'notify', type: 'idle', session: 'zzzzzz' },
+  );
+  const notifyCases = [
+    ['Stop', 'done'],
+    ['SubagentStop', 'subagent_done'],
+    ['SessionStart', 'session_start'],
+    ['SessionEnd', 'session_end'],
+  ];
+  for (const [hook, type] of notifyCases) {
+    assert.deepStrictEqual(
+      toEvent({ ...base, hook_event_name: hook }),
+      { v: 1, kind: 'notify', type, session: 'zzzzzz' },
+      hook,
+    );
+  }
+});
+
+test('toEvent：argv 覆盖 notify 的 type；非法值和未知事件返回 null', () => {
+  // hooks.json 里 Notification 带 permission 参数，应以参数为准
+  assert.deepStrictEqual(
+    toEvent({ hook_event_name: 'Notification', session_id: 's', notification_type: 'idle_prompt' }, 'permission'),
+    { v: 1, kind: 'notify', type: 'permission', session: 's' },
+  );
+  assert.deepStrictEqual(toEvent({ hook_event_name: 'Stop', session_id: 's' }, 'done').type, 'done');
+  assert.strictEqual(toEvent({ hook_event_name: 'Stop' }, 'bogus'), null);
+  assert.strictEqual(toEvent({ hook_event_name: 'Foo' }), null);
+  assert.strictEqual(toEvent({ hook_event_name: 'Notification' }), null);
+  assert.strictEqual(toEvent(null), null);
+  assert.strictEqual(toEvent({}), null);
+  assert.strictEqual(toEvent('not an object'), null);
+});
+
+// 按 hooks.json 里真实的 command 取 argv（node "<script>" [参数...] → 参数部分）
+function hookArgs(command) {
+  const words = [...command.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => (m[1] !== undefined ? m[1] : m[2]));
+  assert.strictEqual(words[0], 'node', command);
+  assert.ok(words[1].endsWith('notify.js'), command);
+  return words.slice(2);
+}
+
+const HOOKS = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'hooks', 'hooks.json'), 'utf8')).hooks;
+
+test('hooks.json：PostToolUseFailure 按真实 argv 产出 fail 事件', () => {
+  const [group] = HOOKS.PostToolUseFailure;
+  const args = hookArgs(group.hooks[0].command);
+  assert.deepStrictEqual(
+    toEvent({ hook_event_name: 'PostToolUseFailure', session_id: 'abcdef12', tool_name: 'Bash' }, args[0]),
+    { v: 1, kind: 'fail', tool: 'Bash', session: 'abcdef' },
+  );
+});
+
+test('hooks.json：每条 command 的 argv 都能产出非 null 事件', () => {
+  // 各 hook 事件（及 Notification 的 matcher）对应的典型 stdin
+  const sample = (event, matcher) => {
+    const base = { hook_event_name: event, session_id: 'abcdef12', tool_name: 'Bash', tool_input: { command: 'ls' } };
+    if (event === 'Notification') base.notification_type = matcher;
+    return base;
+  };
+  let n = 0;
+  for (const [event, groups] of Object.entries(HOOKS)) {
+    for (const g of groups) {
+      for (const h of g.hooks) {
+        const args = hookArgs(h.command);
+        const ev = toEvent(sample(event, g.matcher), args[0]);
+        assert.ok(ev, `${event}(${g.matcher || ''}) argv=${JSON.stringify(args)} 产出了 null`);
+        n++;
+      }
+    }
+  }
+  assert.ok(n >= 8, `只检查了 ${n} 条`);
+});
+
+test('endpoint：pid 已死的 endpoint.json 当作没有桌宠', async () => {
+  await withTmp(async (dir) => {
+    const desk = await startFakeDesktop();
+    try {
+      // 起一个马上退出的子进程，拿到一个确定已死的 pid
+      const child = spawn(process.execPath, ['-e', '0']);
+      await new Promise((r) => child.on('close', r));
+      const dead = writeEndpoint(dir, desk.port, TOKEN, child.pid);
+      const ev = { v: 1, kind: 'say', text: 'hi' };
+      assert.strictEqual(await withEndpointEnv(dead, () => endpoint.send(ev)), false);
+      assert.strictEqual(desk.received.length, 0, '死 pid 不该发请求');
+      assert.strictEqual(withEndpointEnvSync(dead, () => endpoint.readEndpoint()), null);
+      const alive = writeEndpoint(dir, desk.port, TOKEN, process.pid);
+      assert.strictEqual(await withEndpointEnv(alive, () => endpoint.send(ev)), true);
+    } finally {
+      await desk.close();
+    }
+  });
+});
+
+function withEndpointEnvSync(file, fn) {
+  const prev = process.env.CLAWD_PET_ENDPOINT;
+  process.env.CLAWD_PET_ENDPOINT = file;
+  try { return fn(); } finally {
+    if (prev === undefined) delete process.env.CLAWD_PET_ENDPOINT;
+    else process.env.CLAWD_PET_ENDPOINT = prev;
+  }
+}
+
+test('endpoint：默认路径按平台取', () => {
+  const prev = process.env.CLAWD_PET_ENDPOINT;
+  delete process.env.CLAWD_PET_ENDPOINT;
+  try {
+    const p = endpoint.endpointPath();
+    assert.ok(p.endsWith(path.join('clawd-pet', 'endpoint.json')), p);
+    if (process.platform === 'win32' && process.env.APPDATA) {
+      assert.ok(p.startsWith(process.env.APPDATA), p);
+    }
+  } finally {
+    if (prev !== undefined) process.env.CLAWD_PET_ENDPOINT = prev;
+  }
+});
+
+// ---------- notify.js 子进程 + 假桌宠 ----------
+
+test('notify.js：PreToolUse 删除命令送达，token 正确，stdout 为空', async () => {
+  await withTmp(async (dir) => {
+    const desk = await startFakeDesktop();
+    try {
+      const file = writeEndpoint(dir, desk.port);
+      const input = JSON.stringify(tool('Bash', { command: 'rm -rf build/out.js' }));
+      const r = await runNotify([], input, file);
+      assert.strictEqual(r.code, 0);
+      assert.strictEqual(r.stdout, '');
+      assert.strictEqual(r.stderr, '');
+      assert.strictEqual(desk.received.length, 1);
+      assert.strictEqual(desk.received[0].method, 'POST');
+      assert.strictEqual(desk.received[0].url, '/event');
+      assert.strictEqual(desk.received[0].auth, `Bearer ${TOKEN}`);
+      assert.deepStrictEqual(desk.lastEvent(), {
+        v: 1, kind: 'tool', action: 'delete', target: 'out.js', tool: 'Bash', session: 'a1b2c3',
+      });
+    } finally {
+      await desk.close();
+    }
+  });
+});
+
+test('notify.js：argv 参数 permission 送达 notify', async () => {
+  await withTmp(async (dir) => {
+    const desk = await startFakeDesktop();
+    try {
+      const file = writeEndpoint(dir, desk.port);
+      const input = JSON.stringify({ hook_event_name: 'Notification', session_id: 'abcdef12', notification_type: 'permission_prompt' });
+      const r = await runNotify(['permission'], input, file);
+      assert.strictEqual(r.code, 0);
+      assert.strictEqual(r.stdout, '');
+      assert.deepStrictEqual(desk.lastEvent(), { v: 1, kind: 'notify', type: 'permission', session: 'abcdef' });
+    } finally {
+      await desk.close();
+    }
+  });
+});
+
+test('notify.js：坏 JSON 和空 stdin 都 exit 0 且不送', async () => {
+  await withTmp(async (dir) => {
+    const desk = await startFakeDesktop();
+    try {
+      const file = writeEndpoint(dir, desk.port);
+      for (const stdin of ['not json {', '', '   ']) {
+        const r = await runNotify([], stdin, file);
+        assert.strictEqual(r.code, 0, `stdin=${JSON.stringify(stdin)}`);
+        assert.strictEqual(r.stdout, '');
+        assert.strictEqual(r.stderr, '');
+      }
+      assert.strictEqual(desk.received.length, 0);
+    } finally {
+      await desk.close();
+    }
+  });
+});
+
+test('notify.js：endpoint 不存在时 exit 0 且很快返回', async () => {
+  await withTmp(async (dir) => {
+    const missing = path.join(dir, 'nope', 'endpoint.json');
+    const input = JSON.stringify(tool('Read', { file_path: 'a.md' }));
+    const r = await runNotify([], input, missing);
+    assert.strictEqual(r.code, 0);
+    assert.strictEqual(r.stdout, '');
+    assert.strictEqual(r.stderr, '');
+    assert.ok(r.ms < 1500, `耗时 ${r.ms} ms`);
+  });
+});
+
+test('notify.js：桌宠不回应时 exit 0，且在超时内返回', async () => {
+  await withTmp(async (dir) => {
+    const desk = await startFakeDesktop({ hang: true });
+    try {
+      const file = writeEndpoint(dir, desk.port);
+      const r = await runNotify([], JSON.stringify(tool('Read', { file_path: 'a.md' })), file);
+      assert.strictEqual(r.code, 0);
+      assert.strictEqual(r.stdout, '');
+      assert.ok(r.ms < 1500, `耗时 ${r.ms} ms`);
+    } finally {
+      await desk.close();
+    }
+  });
+});
+
+// ---------- endpoint.send ----------
+
+test('endpoint.send：成功 true；token 错 false；不存在 false；超时 false', async () => {
+  await withTmp(async (dir) => {
+    const desk = await startFakeDesktop();
+    const hang = await startFakeDesktop({ hang: true });
+    try {
+      const good = writeEndpoint(dir, desk.port);
+      fs.mkdirSync(path.join(dir, 'bad'));
+      const badFile = writeEndpoint(path.join(dir, 'bad'), desk.port, 'wrong');
+      fs.mkdirSync(path.join(dir, 'hang'));
+      const hangFile = writeEndpoint(path.join(dir, 'hang'), hang.port);
+
+      const ev = { v: 1, kind: 'say', text: 'hi' };
+      assert.strictEqual(await withEndpointEnv(good, () => endpoint.send(ev)), true);
+      assert.strictEqual(await withEndpointEnv(badFile, () => endpoint.send(ev)), false);
+      assert.strictEqual(desk.received[desk.received.length - 1].auth, 'Bearer wrong');
+      assert.strictEqual(await withEndpointEnv(path.join(dir, 'none.json'), () => endpoint.send(ev)), false);
+
+      const t0 = Date.now();
+      assert.strictEqual(await withEndpointEnv(hangFile, () => endpoint.send(ev)), false);
+      const elapsed = Date.now() - t0;
+      assert.ok(elapsed >= 400 && elapsed < 1200, `超时耗时 ${elapsed} ms`);
+    } finally {
+      await desk.close();
+      await hang.close();
+    }
+  });
+});
+
+// ---------- MCP 服务器 ----------
+
+test('MCP：握手、tools/list、tools/call、错误处理', async () => {
+  await withTmp(async (dir) => {
+    const desk = await startFakeDesktop();
+    const file = writeEndpoint(dir, desk.port);
+    const mcp = mcpSession({ CLAWD_PET_ENDPOINT: file });
+    try {
+      const init = await mcp.request(1, 'initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'test', version: '0' },
+      });
+      assert.strictEqual(init.result.protocolVersion, '2025-06-18', '回显客户端版本');
+      assert.deepStrictEqual(init.result.capabilities, { tools: {} });
+      assert.strictEqual(init.result.serverInfo.name, 'clawd-pet');
+      assert.strictEqual(init.result.serverInfo.version, '0.1.0');
+      assert.ok(init.result.instructions.includes('pet_say'));
+      mcp.notify('notifications/initialized', {});
+
+      const list = await mcp.request(2, 'tools/list', {});
+      assert.deepStrictEqual(list.result.tools.map((t) => t.name), ['pet_say', 'pet_emote']);
+      assert.deepStrictEqual(list.result.tools[1].inputSchema.properties.move.enum, EMOTE_MOVES);
+
+      const say = await mcp.request(3, 'tools/call', { name: 'pet_say', arguments: { text: '测试全过啦' } });
+      assert.strictEqual(say.result.content[0].text, 'ok');
+      assert.ok(!say.result.isError);
+      assert.deepStrictEqual(desk.lastEvent(), { v: 1, kind: 'say', text: '测试全过啦' });
+
+      const before = desk.received.length;
+      const longSay = await mcp.request(4, 'tools/call', { name: 'pet_say', arguments: { text: 'a'.repeat(100) } });
+      assert.strictEqual(longSay.result.content[0].text, 'ok');
+      assert.strictEqual(desk.lastEvent().text.length, 80, '超长截断到 80 字');
+      assert.strictEqual(desk.received.length, before + 1);
+
+      const emote = await mcp.request(5, 'tools/call', { name: 'pet_emote', arguments: { move: 'dance' } });
+      assert.strictEqual(emote.result.content[0].text, 'ok');
+      assert.deepStrictEqual(desk.lastEvent(), { v: 1, kind: 'emote', move: 'dance' });
+
+      const countBeforeBad = desk.received.length;
+      const badMove = await mcp.request(6, 'tools/call', { name: 'pet_emote', arguments: { move: 'fly' } });
+      assert.strictEqual(badMove.result.isError, true, '非法 move 是 isError');
+      assert.strictEqual(desk.received.length, countBeforeBad, '非法参数不送');
+
+      const emptySay = await mcp.request(7, 'tools/call', { name: 'pet_say', arguments: { text: '   ' } });
+      assert.strictEqual(emptySay.result.isError, true, '空文字是 isError');
+
+      const ping = await mcp.request(8, 'ping', {});
+      assert.deepStrictEqual(ping.result, {});
+
+      const unknownMethod = await mcp.request(9, 'foo/bar', {});
+      assert.strictEqual(unknownMethod.error.code, -32601);
+
+      const unknownTool = await mcp.request(10, 'tools/call', { name: 'pet_fly', arguments: {} });
+      assert.strictEqual(unknownTool.error.code, -32602);
+
+      assert.deepStrictEqual(mcp.unmatched, [], 'stdout 只能有 JSON-RPC 响应');
+    } finally {
+      mcp.close();
+      await desk.close();
+    }
+  });
+});
+
+test('MCP：桌宠没开时返回「没送到」，不是 isError', async () => {
+  await withTmp(async (dir) => {
+    const mcp = mcpSession({ CLAWD_PET_ENDPOINT: path.join(dir, 'missing', 'endpoint.json') });
+    try {
+      await mcp.request(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: {} });
+      const say = await mcp.request(2, 'tools/call', { name: 'pet_say', arguments: { text: 'hi' } });
+      assert.strictEqual(say.result.content[0].text, 'Desktop pet is not running; message not delivered');
+      assert.ok(!say.result.isError);
+      const emote = await mcp.request(3, 'tools/call', { name: 'pet_emote', arguments: { move: 'wave' } });
+      assert.strictEqual(emote.result.content[0].text, 'Desktop pet is not running; message not delivered');
+      assert.ok(!emote.result.isError);
+      assert.deepStrictEqual(mcp.unmatched, []);
+    } finally {
+      mcp.close();
+    }
+  });
+});
+
+// ---------- 运行 ----------
+
+(async () => {
+  fs.mkdirSync(TMP_ROOT, { recursive: true });
+  const failures = [];
+  for (const t of tests) {
+    try {
+      await t.fn();
+    } catch (e) {
+      const msg = String(e && e.message ? e.message : e).split('\n')[0];
+      failures.push(t.name);
+      console.error(`FAIL ${t.name}\n  ${msg}`);
+    }
+  }
+  const passed = tests.length - failures.length;
+  console.log(`通过 ${passed}/${tests.length}`);
+  if (failures.length) {
+    console.error(`失败 ${failures.length} 项`);
+    process.exit(1);
+  }
+  console.log('ok');
+  process.exit(0);
+})();

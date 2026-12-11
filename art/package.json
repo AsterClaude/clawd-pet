@@ -1,0 +1,8 @@
+{
+  "name": "clawd-pet-art",
+  "private": true,
+  "description": "Art tooling: dynamic README GIF generator (node art/gif.js)",
+  "devDependencies": {
+    "gifenc": "^1.0.3"
+  }
+}

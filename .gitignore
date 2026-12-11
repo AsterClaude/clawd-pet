@@ -1,0 +1,13 @@
+# 含 Anthropic 官方素材或从官方安装包读素材的东西，只在本机用，绝不发布
+official.html
+build-official.js
+design.html
+
+# 头上戴紫菀的私人版动画（art/build.js --flower 生成），只给 Cake
+app/ui/art.local.js
+
+# art/gif.js 顺带出的检查用联系表，不进仓库
+docs/media/preview.png
+
+node_modules/
+app/src-tauri/target/
