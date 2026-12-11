@@ -71,7 +71,7 @@
 
   // 动作还没画时的替身。画好后 art.js 里有了同名动作，这张表自动不再生效。
   const FALLBACK = {
-    walk: 'idle', stretch: 'hop', typing: 'think', laptop: 'typing', sleep: 'idle', carried: 'idle', fall: 'idle',
+    walk: 'idle', stretch: 'hop', typing: 'think', laptop: 'typing', ponder: 'think', sleep: 'idle', carried: 'idle', fall: 'idle',
     land: 'hop', read: 'think', write: 'think', search: 'think', web: 'think',
     smash: 'sweep', summon: 'wave', oops: 'pout',
     dizzy: 'oops', startle: 'hop', giggle: 'pet',
@@ -113,17 +113,20 @@
     read: 'read', write: 'write', search: 'search', web: 'web', run: 'typing',
     delete: 'smash', agent: 'summon', other: 'think',
   };
-  // 这几个动作会把 target 写成小标签（think 对应 other：MCP/未知工具的短名）。值是最多显示的字数；
-  // 命令、搜索词这类长内容短一些，免得盖住道具。超出的部分页面上还有 CSS 省略号兜底
-  const LABELED = { read: 60, write: 60, smash: 60, typing: 24, search: 28, web: 28, summon: 28, think: 24 };
+  // 这几个动作会把 target 写成弹出的字（think 对应 other：MCP/未知工具的短名）。值是最多保留的字数，
+  // 和插件、Rust 端的上限（run 80、其余 60）配套；放不下一行的会分段显示（见 tagChunks），不会被截成省略号
+  const LABELED = { read: 60, write: 60, smash: 60, typing: 80, search: 40, web: 40, summon: 40, think: 30 };
   const NOTIFY_MOVE = { idle: 'look', done: 'done', subagent_done: 'hop', session_start: 'wave' };
   const ASK_MAX_MS = 20000;
   // ---- 回合进行中（busy）----
   // 模型在想、在流式写很长的工具参数时没有任何 hook 事件，光靠工具事件桌宠会在 LOOP_MAX_MS 后发呆。
-  // 所以按 session 记“正在忙”：UserPromptSubmit（notify busy）开始，Stop/idle/SessionEnd 结束。
+  // 所以按 session 记“正在忙”：提交 prompt（notify busy）或任何工具事件开始，Stop/idle/SessionEnd 结束。
+  // 工具事件也能开始，是因为有的回合没有 prompt 事件：桌宠中途才启动、后台任务或别的 session 唤醒的回合、
+  // Stop 之后后台子代理还在干活。PostToolUseFailure（fail）只刷新：Esc 打断后才到的失败不能让它又忙起来。
   // 不清除：permission（回合还在，批准后继续）、subagent_done（子代理结束时主回合还没完）。
-  // 中途 Esc 打断不会触发 Stop，所以 BUSY_TTL_MS 内没有任何该 session 的事件就当它结束了。
-  const BUSY_TTL_MS = 180000;
+  // 中途 Esc 打断不会触发 Stop，所以 BUSY_TTL_MS 内没有任何该 session 的事件就当它结束了；
+  // 这个时间要比模型一次思考的最长间隔长，否则想久了就会提前收工。
+  const BUSY_TTL_MS = 600000;
   const BUSY_END = ['done', 'idle', 'session_end'];
   // st: {session: 最近一次事件的时间戳}。返回新对象，不改原值；顺手清掉过期的
   function busyStep(st, ev, now) {
@@ -131,9 +134,8 @@
     for (const k of Object.keys(st || {})) if (now - st[k] < BUSY_TTL_MS) next[k] = st[k];
     if (!ev || typeof ev !== 'object') return next;
     const sid = typeof ev.session === 'string' ? ev.session : '';
-    // tool/fail 只刷新已经在忙的：Stop 之后还会有迟到的事件（后台任务、子代理、Esc 后的 PostToolUseFailure），
-    // 不能因此又忙 3 分钟。代价：桌宠在回合中途才启动，要等下一次提交 prompt 才会掏电脑
-    if (ev.kind === 'tool' || ev.kind === 'fail') { if (sid in next) next[sid] = now; }
+    if (ev.kind === 'tool') next[sid] = now;
+    else if (ev.kind === 'fail') { if (sid in next) next[sid] = now; }
     else if (ev.kind === 'notify') {
       if (ev.type === 'busy') next[sid] = now;
       else if (BUSY_END.includes(ev.type)) delete next[sid];
@@ -145,6 +147,15 @@
   // 别的情况（用户刚点了它摸了它、扑光标、落地、问候……）让它们先演完，演完会自己回到 idle
   const busyMayStart = a => !!a && ((a.name === 'idle' && !a.ext) || (!!a.ext && !!a.done));
   const isBusy = (st, now) => Object.keys(st || {}).some(k => now - st[k] < BUSY_TTL_MS);
+  // 忙的时候在 ponder（想）和 laptop（敲电脑）之间轮流演，每 BUSY_SWITCH_MS 换一次；first 是第一个演哪个。
+  // 刚提交 prompt 的那一轮从 ponder 开始（先想后敲）；其余情况接着上一次没演的那个
+  const BUSY_SWITCH_MS = 10000;
+  const BUSY_MOVES = ['ponder', 'laptop'];
+  const busyFirst = (fresh, last) => (fresh || last !== 'ponder' ? 'ponder' : 'laptop');
+  function busyMove(elapsedMs, first = 'ponder') {
+    const i = Math.floor(Math.max(0, elapsedMs) / BUSY_SWITCH_MS);
+    return i % 2 === 0 ? first : BUSY_MOVES.find(m => m !== first);
+  }
   const LOOP_MAX_MS = 8000;
 
   const cut = (v, n) => (typeof v === 'string' ? Array.from(v.replace(/[\u0000-\u001f]/g, ' ').trim()).slice(0, n).join('') : '');
@@ -164,7 +175,7 @@
       case 'notify': {
         if (ev.type === 'permission') return { kind: 'play', move: 'ask', label: null, forceLoop: true, maxMs: ASK_MAX_MS };
         const move = NOTIFY_MOVE[ev.type];
-        return move ? { kind: 'play', move, label: null, maxMs: LOOP_MAX_MS } : null; // session_end、busy 不直接演（busy 由 busyStep 记账，pet.js 在空档播 laptop）
+        return move ? { kind: 'play', move, label: null, maxMs: LOOP_MAX_MS } : null; // session_end、busy 不直接演（busy 由 busyStep 记账，pet.js 在空档轮流播 ponder 和 laptop）
       }
       case 'say': {
         const text = cut(ev.text, 80);
@@ -487,13 +498,103 @@ function pickClimbTarget(list, fx, fy, groundY, K, rand, lim, T = JUMP, endArt =
     return { outDir: e.outDir, standX: e.standX, dx: e.outDir * (endArt + T.outArt) * K };
   }
 
+  // ---- 弹出的字 ----
+  // 命令、文件名这类小标签：一个字一个字从头顶后面蹦出来，小幅冲过头再落回，从左到右排成一行。
+  // 放不下一行就分段：这一段停一会儿、飘走淡出，再打下一段。TAG 里的时间单位毫秒，位移单位逻辑像素
+  const TAG = { charMs: 60, popMs: 240, holdMs: 1000, floatMs: 450, loopPauseMs: 1500, startDy: 5, overshoot: 4, floatDy: 14, margin: 3 };
+  // 身子（含手臂、头顶的花）占的区域，动作坐标；字不能盖在上面：横向相交时整行抬到 top 以上
+  const BODY_ZONE = { x0: 15, x1: 39, top: 17 };
+
+  // 按宽度分段：优先在空格处断（段首尾不留空格），没有空格才硬断；不加省略号。
+  // widthOf(ch) 是单个字符的宽度（中文字符是英文的两倍），maxW 是一行最宽多少；每段至少一个字符，不会死循环
+  function tagChunks(text, widthOf, maxW) {
+    const ch = Array.from(String(text == null ? '' : text));
+    const out = [];
+    let i = 0;
+    while (i < ch.length) {
+      while (i < ch.length && ch[i] === ' ') i++;
+      if (i >= ch.length) break;
+      let w = 0, j = i, sp = -1;
+      for (; j < ch.length; j++) {
+        const cw = widthOf(ch[j]);
+        if (w + cw > maxW && j > i) break;
+        if (ch[j] === ' ') sp = j;
+        w += cw;
+      }
+      const end = j < ch.length && ch[j] !== ' ' && sp > i ? sp : j;   // 没排完且断点落在词中间：退到最后一个空格
+      out.push(ch.slice(i, end).join('').trimEnd());
+      i = end;
+    }
+    return out;
+  }
+
+  // 一行放不下、又必须整个看到的名字（砸文件时的文件名）：缩短中间，保留扩展名。放得下就原样
+  function tagFit(name, widthOf, maxW) {
+    const ch = Array.from(String(name));
+    const width = a => a.reduce((s, c) => s + widthOf(c), 0);
+    if (width(ch) <= maxW) return String(name);
+    const m = /\.[^.\s]{1,8}$/.exec(String(name));
+    const tail = m && m[0].length < ch.length ? Array.from(m[0]) : [];
+    const budget = maxW - widthOf('…') - width(tail);
+    const head = [];
+    let w = 0;
+    for (const c of ch.slice(0, ch.length - tail.length)) {
+      if (w + widthOf(c) > budget && head.length) break;
+      head.push(c); w += widthOf(c);
+    }
+    return head.join('') + '…' + tail.join('');
+  }
+
+  // 时间线：lens 是每段的字数，t 是从开始过了多少毫秒。返回 {ci, local, float} 或 null（这会儿什么都不显示）。
+  // ci 当前第几段，local 是这一段开始后过了多少毫秒（第 k 个字在 local = k*charMs 起跳），float 是飘走进度 0..1。
+  // loop 为假：最后一段停住不走；为真：每段都飘走，全部播完停 loopPauseMs 再从头来
+  function tagTimeline(lens, t, loop, T = TAG) {
+    if (!lens.length) return null;
+    const hold = n => n * T.charMs + T.popMs + T.holdMs;   // 飘走从这一刻开始
+    const dur = lens.map(n => hold(n) + T.floatMs);
+    let at = Math.max(0, t);
+    if (loop) {
+      const cycle = dur.reduce((a, b) => a + b, 0) + T.loopPauseMs;
+      at %= cycle;
+    }
+    for (let ci = 0; ci < lens.length; ci++) {
+      const last = ci === lens.length - 1;
+      if (last && !loop) return { ci, local: at, float: 0 };
+      if (at < dur[ci]) return { ci, local: at, float: Math.min(1, Math.max(0, (at - hold(lens[ci])) / T.floatMs)) };
+      at -= dur[ci];
+    }
+    return null;
+  }
+
+  // 单个字的姿势：age 是它起跳后过了多少毫秒（负数 = 还没轮到），float 是整段的飘走进度。
+  // 返回 {a: 不透明度, dy: 竖直偏移（向下为正）}：从后面略低处升起，冲过头 overshoot 再落回 0
+  function tagPose(age, float = 0, T = TAG) {
+    if (age < 0) return { a: 0, dy: T.startDy };
+    const p = Math.min(1, age / T.popMs);
+    let dy;
+    if (p < 0.55) { const q = p / 0.55; dy = T.startDy + (-T.overshoot - T.startDy) * (1 - (1 - q) * (1 - q)); }
+    else { const q = (p - 0.55) / 0.45; dy = -T.overshoot * (1 - q * q * (3 - 2 * q)); }
+    return { a: Math.min(1, age / 90) * (1 - float), dy: dy - T.floatDy * float * (2 - float) + 0 };   // + 0：把 -0 变成 0
+  }
+
+  // 一行字放哪：ax 是行底边中心（窗口坐标），w、h 是这一行的大小，body 是身子在窗口里的范围 {x0,x1,top}。
+  // 横向夹在窗口内；和身子横向相交且压到身子顶以下的，整行抬到身子上方；上沿至少留 topPad（冲过头时也不出窗口）
+  function tagPlace(o) {
+    const m = o.margin == null ? TAG.margin : o.margin;
+    const left = Math.max(m, Math.min(o.winW - o.w - m, o.ax - o.w / 2));
+    let bottom = o.ay;
+    if (o.body && left < o.body.x1 && left + o.w > o.body.x0 && bottom > o.body.top) bottom = o.body.top;
+    return { left, top: Math.max(o.topPad || 0, bottom - o.h) };
+  }
+
   const baseName = p => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 
   return {
     BUBBLE_H, FALLBACK, HOLD, POOL, LABELED, AI_EMOTES, PHYS, DIZZY, EYE, SLEEP, FOLLOW, STRINGS, FEED, POUNCE, SHAKE,
     feedInit, isFull, recordEat, feedCookie, inPounceZone, shouldPounce, shakeInit, shakeStep, greeting, dayKey, needGreet,
     pickLang, t, landingKind, eyeOffset, shouldSleep, nearBody, followDir, isDoubleClick, ASK_MAX_MS, LOOP_MAX_MS,
-    resolveMove, idleWait, pickNext, mapEvent, enqueue, BUSY_TTL_MS, busyStep, isBusy, busyMayStart, toWindow, hitTest, pickMonitor,
+    resolveMove, idleWait, pickNext, mapEvent, enqueue, BUSY_TTL_MS, BUSY_SWITCH_MS, busyStep, isBusy, busyMayStart, busyMove, busyFirst,
+    TAG, BODY_ZONE, tagChunks, tagFit, tagTimeline, tagPose, tagPlace, toWindow, hitTest, pickMonitor,
     stepPhysics, releaseVelocity, bubbleLayout, baseName, cut,
     LEDGE, ledgeToLogical, ledgeBelow, ledgeTrack, ledgeWalkRange,
     JUMP, jumpDelay, jumpAllowed, simArc, planArc, pickClimbTarget, pickHopDown,

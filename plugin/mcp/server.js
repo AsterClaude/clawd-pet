@@ -8,7 +8,7 @@
 
 const { send } = require('../lib/endpoint');
 
-const SERVER_VERSION = '0.4.0';
+const SERVER_VERSION = '0.5.0';
 const PROTOCOL_FALLBACK = '2024-11-05'; // 客户端没给 protocolVersion 时用的版本
 const SAY_MAX = 80;
 const PET_OFFLINE_TEXT = 'Desktop pet is not running; message not delivered';

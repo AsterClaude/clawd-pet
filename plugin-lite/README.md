@@ -1,6 +1,6 @@
 # clawd-pet-lite
 
-The hooks-only variant of the Clawd pet plugin. Clawd acts out what Claude Code is doing, the same as the full plugin: reading, editing, searching, browsing, running commands, deleting files, dispatching subagents (with a small label of the file, command, search term or site; likely secrets are masked in the hook, and the pet's tray menu can hide all labels), working through a turn (a laptop comes out while it runs), waiting for your approval, waiting for input, turn finished, and session start and end.
+The hooks-only variant of the Clawd pet plugin. Clawd acts out what Claude Code is doing, the same as the full plugin: reading, editing, searching, browsing, running commands, deleting files, dispatching subagents (with the file, command, search term or site popping up as little letters; likely secrets are masked in the hook, and the pet's tray menu can hide them all), working through a turn (it ponders and works on a laptop while it runs), waiting for your approval, waiting for input, turn finished, and session start and end.
 
 It does not register an MCP server. The AI gets no `pet_say` or `pet_emote` tools and no instructions for them, so it costs no context tokens. The AI cannot make Clawd speak or emote on purpose; only the tool and session acts happen.
 

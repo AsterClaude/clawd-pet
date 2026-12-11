@@ -2,6 +2,19 @@
 
 All notable changes to Clawd Pet and its Claude Code plugins. Versions follow [Semantic Versioning](https://semver.org/). The app and the plugins share one version number.
 
+## 0.5.0
+
+### Added
+
+- **Clawd ponders.** While a turn is running it now alternates between a thinking pose and typing on its laptop, starting with the thinking pose when you send a prompt.
+
+### Changed
+
+- **Popping letters instead of label boxes.** What Clawd is working on is no longer shown in a box: the text pops up above its head letter by letter, in bare outlined type that reads on light and dark windows. A command is typed out, in chunks if it is longer than the window, and repeats while Clawd types. File names, search terms and the like pop up once and stay.
+- **Commands make more sense.** Setup like `cd` and `export`, comment lines and long folder paths are left out, and up to 80 characters of the command are shown instead of 40.
+- **Clawd now keeps busy in every turn**, also in long ones: turns that start without a prompt (the pet launched mid-turn, work woken by a background task), and long stretches of thinking no longer make it stand idle. It gives up on a silent session after 10 minutes instead of 3.
+- The laptop has been redrawn.
+
 ## 0.4.0
 
 ### Added

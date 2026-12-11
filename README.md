@@ -6,7 +6,7 @@ A tiny pixel Clawd that lives on the bottom edge of your desktop. It wanders aro
 
 <p align="center"><img src="docs/media/smash.gif" width="244" alt="Clawd smashing a file with a toy hammer"></p>
 
-With the optional Claude Code plugin it also works alongside the AI: it puts on glasses when the AI reads files, types away while code is being written, searches with a magnifying glass, pulls out a laptop of its own and works along while a turn is running, raises its hand when your approval is needed, and can juggle or blow bubbles when the AI wants it to.
+With the optional Claude Code plugin it also works alongside the AI: it puts on glasses when the AI reads files, types away while code is being written, searches with a magnifying glass, ponders and works along on a laptop of its own while a turn is running, raises its hand when your approval is needed, and can juggle or blow bubbles when the AI wants it to.
 
 <p align="center">
   <img src="docs/media/ai-read.gif" width="212" alt="Reading with glasses">
@@ -55,9 +55,9 @@ The toy box only opens while Clawd is on its own: not while you are carrying it,
 
 When the app starts, Clawd says hello. Its greeting depends on the time of day, and on the first wake-up of each new day it says hello again. Late at night it asks if you are still up.
 
-The tray menu lets you change the size (2× / 3× / 4×), turn on quiet mode (no AI reactions), turn perching on ledges on or off, turn its own jumping up and down on or off, show or hide the small labels (see below), and quit.
+The tray menu lets you change the size (2× / 3× / 4×), turn on quiet mode (no AI reactions), turn perching on ledges on or off, turn its own jumping up and down on or off, show or hide the popping text (see below), and quit.
 
-When the plugin is running, the pet shows what the AI is working on as a small label next to its props: the file name for reading and writing, the start of a command, the search term, the site, the subagent's task, or the tool's name. Commands are masked before they leave the hook: long token-like strings and the values after `--token`, `-p`, `password=`, `Authorization:` and similar become `…`. If your screen is shared, uncheck **Show work details** in the tray menu and no label is shown at all.
+When the plugin is running, the pet shows what the AI is working on as bare text that pops up letter by letter: the command being typed (setup like `cd` and long folder paths are left out) appears above its head, and the file name for reading and writing, the search term, the site, the subagent's task or the tool's name appears next to its props. Text that doesn't fit the window plays in several chunks. Commands are masked before they leave the hook: long token-like strings and the values after `--token`, `-p`, `password=`, `Authorization:` and similar become `…`. If your screen is shared, uncheck **Show work details** in the tray menu and no text is shown at all.
 
 ## Perching on ledges
 

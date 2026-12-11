@@ -16,8 +16,12 @@
   #tail { position: absolute; top: 42px; display: none; width: 0; height: 0; pointer-events: none;
     border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid #2a2623; }
   #tail::after { content: ""; position: absolute; left: -3px; top: -7px; border-left: 3px solid transparent; border-right: 3px solid transparent; border-top: 5px solid #fff; }
-  #tag { position: absolute; display: none; max-width: 120px; padding: 0 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    font-size: 10px; line-height: 12px; background: #fff8e6; color: #2a2623; border: 1px solid #2a2623; pointer-events: none; }
+  /* 弹出的字：没有底框，奶白的字加深色像素描边（不模糊的多方向 text-shadow），亮的暗的窗口上都看得清。
+     每个字一个 span，由 pet.js 逐帧改 transform / opacity；宽度由 pet.js 按窗口宽度分段，不在这里截断 */
+  #tag { position: absolute; left: 0; top: 0; display: none; white-space: pre; pointer-events: none;
+    font: bold 11px/13px "Cascadia Mono", Consolas, "SF Mono", Menlo, "Liberation Mono", "Microsoft YaHei", monospace; color: #fff8e6; }
+  #tag span { display: inline-block; opacity: 0; will-change: transform, opacity; text-rendering: optimizeSpeed;
+    text-shadow: -1px 0 #2a2623, 1px 0 #2a2623, 0 -1px #2a2623, 0 1px #2a2623, -1px -1px #2a2623, 1px -1px #2a2623, -1px 1px #2a2623, 1px 1px #2a2623, 0 2px #2a2623; }
 </style>
 </head>
 <body>
