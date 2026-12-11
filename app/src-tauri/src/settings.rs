@@ -20,11 +20,13 @@ pub struct Settings {
     pub ledges: bool,
     /// 自己跳上跳下（依赖 ledges）
     pub climb: bool,
+    /// 显示工作内容：AI 事件带来的文件名、命令等小标签。共享屏幕时可关
+    pub details: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { scale: 3, quiet: false, ledges: true, climb: true }
+        Settings { scale: 3, quiet: false, ledges: true, climb: true, details: true }
     }
 }
 
@@ -60,5 +62,19 @@ pub struct Shared {
 impl Shared {
     pub fn new(s: Settings) -> Self {
         Shared { settings: Mutex::new(s), dropped: Mutex::new(HashSet::new()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_file_without_details_defaults_to_on() {
+        let s: Settings = serde_json::from_str(r#"{"scale":2,"quiet":true}"#).unwrap();
+        assert!(s.details && s.climb && s.ledges);
+        assert_eq!(s.scale, 2);
+        let off: Settings = serde_json::from_str(r#"{"details":false}"#).unwrap();
+        assert!(!off.details);
     }
 }

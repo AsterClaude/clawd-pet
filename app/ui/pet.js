@@ -43,6 +43,7 @@
   let ledge = null;          // 当前站着的台面 {y,x0,x1,open0,open1}；null = 站在显示器底边
   let below = [];            // 空中/拖拽时扫到的脚下候选
   let ledgeOn = true;        // 托盘开关
+  let detailsOn = true;      // 托盘开关：显示工作内容（AI 事件带来的小标签）。关了就一个标签都不出
   let climbOn = true;        // 托盘开关：自己跳上跳下（依赖 ledgeOn）
   let scanBusy = false;      // 一次只放一个扫描在途
   let lastScan = 0, scanPause = 0, scanGen = 0, scanMiss = 0, scanErrLogged = false;
@@ -697,6 +698,7 @@
 
   // ---------- AI 事件 ----------
   let aiQueue = [], aiCur = null;
+  let busySt = {};           // 回合进行中的 session（logic.js busyStep）。空档播 laptop
   const busy = () => mode !== 'normal';
   function cancelAi() { aiCur = null; }
   function startAi(item) {
@@ -704,6 +706,9 @@
     if (item.move === 'cookie') feed = L.recordEat(feed, aiCur.t0);   // AI 喂的也算一块，但不会因此撑着
     act(item.move, { ext: true, forceLoop: !!item.forceLoop, label: item.label });
   }
+  // 队列空了、还有 session 在忙：顺着 AI 事件的同一条路演 laptop（follow/拖拽/睡着等闸门都在 aiTick 里，jumpAllowed 也靠 aiCur 挡住）
+  const turnBusy = now => L.isBusy(busySt, now);
+  function startBusy() { startAi({ move: 'laptop', label: null, maxMs: L.LOOP_MAX_MS, busy: true }); }
   function aiTick(now) {
     if (busy()) return;
     if (anim.name === 'startle') return;                // 惊醒的 startle 播完再演 AI 事件（队列留着）
@@ -711,17 +716,27 @@
     if (press && press.giggling) return;                // 痒着的时候不抢
     if (!aiCur) {
       if (aiQueue.length) startAi(aiQueue.shift());
+      else if (!sleeping && !yawning && !dragHover && L.busyMayStart(anim) && turnBusy(now)) startBusy();   // 睡着不自己醒：busy 事件到达时 onPetEvent 会 wake()
       return;
     }
     const el = now - aiCur.t0;
     const loops = isLoop();
     // 当前动作至少播 1 秒；单次动作要播完整才切，循环动作过了 1 秒就能切
     if (aiQueue.length && el >= 1000 && (loops || anim.done)) { startAi(aiQueue.shift()); return; }
-    if (loops ? el >= aiCur.item.maxMs : anim.done) { aiCur = null; act('idle'); }
+    if (aiCur.item.busy) {                              // laptop 一直演到回合结束（或 3 分钟没动静）
+      if (!turnBusy(now)) { aiCur = null; act('idle'); }
+      return;
+    }
+    if (loops ? el >= aiCur.item.maxMs : anim.done) {
+      aiCur = null;
+      if (turnBusy(now)) startBusy(); else act('idle'); // 回合还在：直接接 laptop，不闪一下 idle
+    }
   }
   function onPetEvent(ev) {
+    busySt = L.busyStep(busySt, ev, performance.now());
     const m = L.mapEvent(ev);
-    if (!m) return;
+    if (!m) { if (ev && ev.kind === 'notify' && ev.type === 'busy') { wake(); if (yawning) cancelYawn(); } return; }   // 新的一轮开始：和别的事件一样可以叫醒它，之后不会因为 busy 反复醒
+    if (!detailsOn && m.label) m.label = null;          // 共享屏幕时不想露出文件名、命令
     wake();                                             // 睡着时先惊醒，AI 动作留在队列里等 startle 播完
     if (m.kind === 'say') { say(m.text, 4000); return; }
     endFollow(false);
@@ -931,7 +946,7 @@
   // ---------- 启动 ----------
   async function init() {
     const cfg = await invoke('get_settings');
-    ledgeOn = cfg.ledges !== false; climbOn = cfg.climb !== false;
+    ledgeOn = cfg.ledges !== false; climbOn = cfg.climb !== false; detailsOn = cfg.details !== false;
     await refreshMonitors();
     let outer = { x: 0, y: 0 };
     try { outer = await win.outerPosition(); } catch (e) { /* 用 0,0 */ }
@@ -950,9 +965,11 @@
 
     T.event.listen('pet-event', e => onPetEvent(e.payload));
     T.event.listen('settings-changed', async e => {
-      if (e.payload.quiet) { aiQueue = []; if (aiCur && mode === 'normal') { cancelAi(); act('idle'); } }
+      if (e.payload.quiet) { aiQueue = []; busySt = {}; if (aiCur && mode === 'normal') { cancelAi(); act('idle'); } }
       if (e.payload.scale !== K) await applyScale(e.payload.scale);
       ledgeOn = e.payload.ledges !== false; climbOn = e.payload.climb !== false;
+      detailsOn = e.payload.details !== false;
+      if (!detailsOn) { aiQueue = aiQueue.map(x => ({ ...x, label: null })); if (aiCur) { aiCur.item.label = null; anim.label = null; } }   // 马上收掉已经在显示的（用户自己拖来砸的文件名不是 AI 的，留着）
       if (!ledgeOn) below = [];   // 站着的台面由 scanTick 在合适的时候让它掉下去
     });
     // 文件拖到哪了：拖到身上就转头看，离开身上就不看

@@ -191,9 +191,10 @@ test('toEvent：各工具归一化成 action 和 target', () => {
     [tool('WebSearch', { query: 'node 24' }), 'web', 'node 24'],
     [tool('Agent', { description: '查日志' }), 'agent', '查日志'],
     [tool('Task', { description: '跑测试' }), 'agent', '跑测试'],
-    [tool('mcp__github__create_issue', {}), 'other', ''],
-    [tool('SomeNewTool', {}), 'other', ''],
-    [tool('constructor', {}), 'other', ''],
+    [tool('mcp__github__create_issue', {}), 'other', 'create_issue'],
+    [tool('mcp__plugin_clawd-pet_clawd-pet__pet_say', {}), 'other', 'pet_say'],
+    [tool('SomeNewTool', {}), 'other', 'SomeNewTool'],
+    [tool('constructor', {}), 'other', 'constructor'],
     [tool('Bash', { command: 'npm test' }), 'run', 'npm test'],
     [tool('PowerShell', { command: 'Get-ChildItem' }), 'run', 'Get-ChildItem'],
     [tool('Bash', { command: 'npm run build\nnpm test' }), 'run', 'npm run build npm test'],
@@ -207,6 +208,63 @@ test('toEvent：各工具归一化成 action 和 target', () => {
     assert.strictEqual(ev.session, 'a1b2c3');
     assert.strictEqual(ev.v, 1);
   }
+});
+
+test('run/search/web/agent 的 target 在 hook 进程里抹掉密钥', () => {
+  const run = (command) => toEvent(tool('Bash', { command })).target;
+  const sk = 'sk-ant-api03-' + 'A1b2C3d4'.repeat(4);
+  assert.strictEqual(run('echo ' + sk), 'echo …');
+  assert.strictEqual(run('git push ghp_' + 'x'.repeat(36)), 'git push …');
+  assert.strictEqual(run('curl --token abc123 https://x.io'), 'curl --token … https://x.io');
+  assert.strictEqual(run('curl --api-key=abc123'), 'curl --api-key=…');
+  assert.strictEqual(run('mysql -u root -p hunter2'), 'mysql -u root -p …');
+  assert.strictEqual(run('mysql -uroot -phunter2'), 'mysql -uroot -p …');
+  assert.strictEqual(run('PASSWORD=hunter2 node a.js'), 'PASSWORD=… node a.js');
+  assert.strictEqual(run('export GITHUB_TOKEN="abc def" && ls'), 'export GITHUB_TOKEN=… && ls');
+  assert.strictEqual(run('curl -H "Authorization: Bearer abc.def" x'), 'curl -H "Authorization: …" x');
+  assert.strictEqual(run('curl -H "authorization: token abc" x'), 'curl -H "authorization: …" x');
+  assert.strictEqual(run('wget https://bob:s3cret@host/x'), 'wget https://bob:…@host/x');
+  // 引号紧挨着关键字也要抹
+  assert.strictEqual(run("curl -H 'X-Token: abc123' u"), "curl -H 'X-Token: …' u");
+  assert.strictEqual(run("curl -d 'password=abc' x"), "curl -d 'password=…' x");
+  // curl/wget 的 -u / --user，--otp，URL 里只有 token 的 userinfo
+  assert.strictEqual(run('curl -u user:pw x'), 'curl -u … x');
+  assert.strictEqual(run('curl --user bob:pw x'), 'curl --user … x');
+  assert.strictEqual(run('curl -uuser:pw x'), 'curl -u … x');
+  assert.strictEqual(run('cmd --otp 123456'), 'cmd --otp …');
+  assert.strictEqual(run('git clone https://ghp_' + 'a'.repeat(36) + '@github.com/a/b'), 'git clone https://…@github.com/a/b');
+  assert.strictEqual(run('git clone ssh://git@github.com/a/b'), 'git clone ssh://git@github.com/a/b');   // 普通用户名不抹
+  // -p 只在要密码的程序里才抹；别的 -p 保持可读
+  assert.strictEqual(run('mysql -u root -p hunter2'), 'mysql -u root -p …');
+  assert.strictEqual(run('sshpass -p pw ssh h'), 'sshpass -p … ssh h');
+  assert.strictEqual(run('docker login -u a -p pw'), 'docker login -u a -p …');
+  assert.strictEqual(run('redis-cli -a secret'), 'redis-cli -a …');
+  assert.strictEqual(run('redis-cli --pass secret -h x'), 'redis-cli --pass … -h x');
+  assert.strictEqual(run('sudo mysql -phunter2 && mkdir -p x'), 'sudo mysql -p … && mkdir -p x');
+  for (const ok of ['mkdir -p dir', 'cp -p a b', 'docker run -p 80:80 x', 'ssh -p 22 h', 'git diff -p', 'psql -p 5432', 'redis-cli -p 6379']) assert.strictEqual(run(ok), ok);
+  // URL 查询串里的 ?token= / &api_key=
+  assert.strictEqual(run("curl 'https://x.com/a?token=abc123def'"), "curl 'https://x.com/a?token=…'");
+  assert.strictEqual(run('curl "https://x.com/a?id=1&api_key=abc123"'), 'curl "https://x.com/a?id=1&api_key=…"');
+  // sudo / env 的选项不当成程序名
+  assert.strictEqual(run('sudo -u bob mysql -pabc'), 'sudo -u bob mysql -p …');
+  assert.strictEqual(run('sudo -E mysql -p abc'), 'sudo -E mysql -p …');
+  assert.strictEqual(run('env -i FOO=1 mysql -pabc'), 'env -i FOO=1 mysql -p …');
+  assert.strictEqual(run('sudo -u bob mkdir -p dir'), 'sudo -u bob mkdir -p dir');
+  // 路径里的长目录名不抹
+  assert.strictEqual(run('cat /very-long-directory-name-here/a'), 'cat /very-long-directory-name-here/a');
+  assert.strictEqual(require(NOTIFY).maskSecrets('/home/user/very-long-directory-name-here/file.txt'), '/home/user/very-long-directory-name-here/file.txt');
+  // 没有可疑内容的不动；19 个字符的不抹，20 个抹
+  assert.strictEqual(run('npm run build -- --watch'), 'npm run build -- --watch');
+  assert.strictEqual(run('echo ' + 'a'.repeat(19)), 'echo ' + 'a'.repeat(19));
+  assert.strictEqual(run('echo ' + 'a'.repeat(20)), 'echo …');
+  // 先抹再截断：密钥不会因为被 40 字截断而露出半截
+  const t = run('echo ' + 'k'.repeat(25) + ' tail');
+  assert(!t.includes('kkkk'), t);
+  assert.strictEqual(toEvent(tool('Grep', { pattern: 'a'.repeat(30) })).target, '…');
+  assert.strictEqual(toEvent(tool('WebSearch', { query: 'token=abc123 foo' })).target, 'token=… foo');
+  assert.strictEqual(toEvent(tool('Agent', { description: 'use ' + 'Z'.repeat(40) })).target, 'use …');
+  // 文件名不抹
+  assert.strictEqual(toEvent(tool('Read', { file_path: '/x/' + 'n'.repeat(25) + '.md' })).target, 'n'.repeat(25) + '.md');
 });
 
 test('toEvent：target 截断到 60 字，run 的命令截断到 40 字', () => {
@@ -278,6 +336,7 @@ test('toEvent：各 hook 事件', () => {
     ['SubagentStop', 'subagent_done'],
     ['SessionStart', 'session_start'],
     ['SessionEnd', 'session_end'],
+    ['UserPromptSubmit', 'busy'],
   ];
   for (const [hook, type] of notifyCases) {
     assert.deepStrictEqual(
@@ -518,7 +577,7 @@ test('MCP：握手、tools/list、tools/call、错误处理', async () => {
       assert.strictEqual(init.result.protocolVersion, '2025-06-18', '回显客户端版本');
       assert.deepStrictEqual(init.result.capabilities, { tools: {} });
       assert.strictEqual(init.result.serverInfo.name, 'clawd-pet');
-      assert.strictEqual(init.result.serverInfo.version, '0.3.0');
+      assert.strictEqual(init.result.serverInfo.version, '0.4.0');
       assert.ok(init.result.instructions.includes('pet_say'));
       mcp.notify('notifications/initialized', {});
 

@@ -21,8 +21,8 @@ Install one or the other, not both. Both register the same hooks, so every event
 
 ## What it does
 
-- Tool calls: reading, editing, searching, browsing, running commands, deleting files and dispatching subagents each get their own little act.
-- Session state: waiting for your approval, waiting for input, turn finished, subagent finished, session start and end.
+- Tool calls: reading, editing, searching, browsing, running commands, deleting files and dispatching subagents each get their own little act, with a small label of what it is working on (file name, start of the command, search term, site, task, tool name). Likely secrets in commands and queries are masked in the hook, before anything is sent. The pet's tray menu has a **Show work details** switch to hide all labels.
+- Session state: your prompt sent (Clawd pulls out a laptop and works alongside while the turn runs), waiting for your approval, waiting for input, turn finished, subagent finished, session start and end.
 - Two MCP tools: `pet_say` pops up a speech bubble, `pet_emote` plays a move. The AI uses them only occasionally, never to spam.
 
 ## The pet must be running
