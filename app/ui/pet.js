@@ -43,6 +43,7 @@
   let ledge = null;          // 当前站着的台面 {y,x0,x1,open0,open1}；null = 站在显示器底边
   let below = [];            // 空中/拖拽时扫到的脚下候选
   let ledgeOn = true;        // 托盘开关
+  let climbOn = true;        // 托盘开关：自己跳上跳下（依赖 ledgeOn）
   let scanBusy = false;      // 一次只放一个扫描在途
   let lastScan = 0, scanPause = 0, scanGen = 0, scanMiss = 0, scanErrLogged = false;
   let lastActive = performance.now();  // 最近一次用户交互
@@ -53,6 +54,10 @@
   let cursorTrail = [];      // 光标最近的采样（窗口坐标），扑光标判定用；不满足扑的前提时清空
   let pounceReadyAt = 0;     // 扑光标冷却结束时间
   let shake = null, shaken = false;    // 拖拽中的摇晃检测状态 / 已摇晕标记（落地必晕）
+  let climb = null;          // 自己跳：{kind:'up'|'down', phase:'walk'|'crouch', goalX, tgt, dx, onLedge, t0}；null = 没在准备
+  let jumpAt = 0;            // 下次想自己跳的时间；0 = init 里再定
+  let jumpKind = null;       // 调试钩子强制这次只做 up / down
+  let jumpTgt = null;        // 起跳时选定的目标台面：落点候选里补上它（扫描带只读脚底以下，往上跳时读不到它）
   let pendingGreet = 0;      // 想问候的时间戳（0 = 没有）；等空闲再说，8 秒内没等到就算了
   const GREET_KEY = 'clawd.lastGreetDay';
   let lastGreetDay = '';
@@ -106,7 +111,7 @@
     if (sameM(M, next)) return false;
     const prev = M;
     M = next;
-    ledge = null; resetScan();   // 换了显示器坐标系就变了：旧台面作废，下一帧立刻重扫
+    ledge = null; resetScan(); if (climb) cancelClimb(performance.now()); jumpTgt = null;   // 换了显示器坐标系就变了：旧台面作废，下一帧立刻重扫
     if (prev && prev.s !== next.s) {
       const r = prev.s / next.s;
       pos.x *= r; pos.top *= r;
@@ -186,7 +191,7 @@
     if (anim.name !== 'walk' || mode !== 'normal') return;
     pos.x += dir * (follow ? L.FOLLOW.speed : 1) * K * fps * dt;
     const { lo, hi } = walkRange();
-    if (follow) { pos.x = Math.max(lo, Math.min(hi, pos.x)); return; }   // 跟随不反弹也不踩空，followTick 会在边上停下
+    if (follow || climb) { pos.x = Math.max(lo, Math.min(hi, pos.x)); return; }   // 跟随、走去起跳点：不反弹也不踩空，followTick / climbStep 会在边上停下
     if (pos.x < lo || pos.x > hi) {
       // 越界是台面端点（不是显示器边）才可能踩空；显示器边照旧转身
       const atLedgeEnd = !!ledge && (pos.x < lo ? lo > minX() : hi < maxX());
@@ -199,12 +204,12 @@
   // ---------- 台面：脱离与扫描 ----------
   function resetScan() { below = []; lastScan = 0; scanGen++; scanMiss = 0; }
   // 踩空 / 台面消失的统一入口：从台面掉进空中。h 不用给：airFrame 每帧按脚下重新算离落点多高
-  function leaveLedge(vx, vh) {
+  function leaveLedge(vx, vh, pose = 'startle') {
     ledge = null; resetScan();
     mode = 'air'; flight.wall = 0;
     air = { x: pos.x, h: 0, vx, vh, floaty: false };
     cancelAi(); endFollow(false);
-    act('startle', { ext: true, forceLoop: true });
+    act(pose, { ext: true, forceLoop: true });
     refreshIgnore();
   }
   // 往外踩出去：脚中心要落到台面范围之外，否则落下去又被同一条台面接住
@@ -218,7 +223,15 @@
     if (tok.gen !== scanGen || !M || M.s !== tok.s || !ledgeOn) return;
     const list = raw.map(l => L.ledgeToLogical(l, tok.s));
     if (tok.kind === 'fall') {
-      if (mode === 'drag' || mode === 'air') below = list;
+      if (mode === 'drag' || mode === 'air') {
+        below = list;
+        // 自己跳的目标：这次扫描带盖到了它、却没读到 = 它没了（交给落点逻辑自然往下掉）；没盖到（脚还在它下面）就留着
+        if (jumpTgt && jumpTgt.y > tok.y0 + 2) {
+          const f = list.find(l => Math.abs(l.y - jumpTgt.y) <= L.LEDGE.ride && l.x0 < jumpTgt.x1 && l.x1 > jumpTgt.x0);
+          // 起跳前的扫描已认定它是顶面；落下扫描区域更高，主色可能把它翻成 bottom，这里不让标记把目标弄丢
+          jumpTgt = f ? { ...f, bottom: false } : null;
+        }
+      }
       return;
     }
     if (ledge !== tok.ledge || (mode !== 'normal' && mode !== 'smash')) return;
@@ -244,36 +257,43 @@
     const every = kind === 'fall' ? L.LEDGE.fallMs : sleeping ? L.LEDGE.sleepMs : L.LEDGE.standMs;
     if (!kind || t - lastScan < every) return;
     const s = M.s, fx = pos.x + FEET_X * K, fy = pos.top + winH();
-    // 紧挨着的边是同一个块，只站最上面那条；块的下沿不能站、字不算（靠表面不均匀和上方留空）。
-    // 这些都要看扫描带上方的像素，所以 Rust 端会再往上读 ctx 行（只用来判断，不返回那一段的台面）；
-    // 落下和站着扫描传同一个 ctx，两边才对同一条边得出同样的结论，不会掉下去又被接住来回循环
-    const clear = Math.round(L.LEDGE.clearArt * K * s);
     // 横向：脚中心左右各 sideArt；竖向：落下时从脚底上方 3 行到底边，站着时台面上下 ride（再多留 2）
     let y0, y1;
     if (kind === 'fall') { y0 = fy - 3 / s; y1 = M.wa.y + M.wa.h; }
     else { y0 = ledge.y - L.LEDGE.ride - 2; y1 = ledge.y + L.LEDGE.ride + 2; }
-    const half = L.LEDGE.sideArt * K;
+    lastScan = t;
+    const a = scanArgs(fx, y0, y1, L.LEDGE.sideArt * K, kind === 'stand' ? 2 : 1);
+    if (!a) return;
+    const tok = { kind, gen: scanGen, s, ledge, y0 };
+    scanBusy = true;
+    invoke('scan_ledges', a)
+      .then(raw => onScan(tok, raw))
+      .catch(scanFail)
+      .finally(() => { scanBusy = false; });
+  }
+  function scanFail(e) {
+    // 出错不算“台面没了”；放慢重试，免得每帧刷日志
+    if (!scanErrLogged) { scanErrLogged = true; console.error('台面扫描失败', e); }
+    scanPause = performance.now() + 5000;
+  }
+  // 扫描参数：以脚中心 fx 为中心左右各 half、逻辑纵向 y0..y1 的一条带（裁到工作区内）。带太小返回 null。
+  // 紧挨着的边是同一个块，只站最上面那条；块的下沿不能站、字不算（靠表面不均匀和上方留空）。
+  // 这些都要看扫描带上方的像素，所以 Rust 端会再往上读 ctx 行（只用来判断，不返回那一段的台面）；
+  // 落下、站着、起跳前的扫描传同一个 ctx，各处才对同一条边得出同样的结论，不会掉下去又被接住来回循环
+  function scanArgs(fx, y0, y1, half, minLenDiv) {
+    const s = M.s;
+    const clear = Math.round(L.LEDGE.clearArt * K * s);
     const x0 = Math.max(fx - half, M.wa.x), x1 = Math.min(fx + half, M.wa.x + M.wa.w);
     y0 = Math.max(y0, M.wa.y); y1 = Math.min(y1, M.wa.y + M.wa.h);
     const px = Math.round(x0 * s), py = Math.round(y0 * s);
     const w = Math.round(x1 * s) - px, h = Math.round(y1 * s) - py;
-    lastScan = t;
-    if (w <= 0 || h < 3) return;
+    if (w <= 0 || h < 3) return null;
     const ctx = Math.max(0, Math.min(Math.round(L.LEDGE.ctxArt * K * s), py - Math.round(M.wa.y * s)));   // 不读到工作区上沿以外
     const mw = L.LEDGE.maskArt * K;
     const mask = [Math.round((fx - mw) * s), Math.round(pos.top * s), Math.round(2 * mw * s), Math.round(winH() * s)];
-    const tok = { kind, gen: scanGen, s, ledge };
-    scanBusy = true;
     // 站着时脚下被 mask 挡掉中间一截，窄台面可见部分不到 minArt；minLen 减半，否则会被误判成扫不到、掉下去又被接住，来回循环
-    const minLen = Math.round(L.LEDGE.minArt * K * s / (kind === 'stand' ? 2 : 1));
-    invoke('scan_ledges', { x: px, y: py, w, h, minLen, clear, ctx, mask })
-      .then(raw => onScan(tok, raw))
-      .catch(e => {
-        // 出错不算“台面没了”；放慢重试，免得每帧刷日志
-        if (!scanErrLogged) { scanErrLogged = true; console.error('台面扫描失败', e); }
-        scanPause = performance.now() + 5000;
-      })
-      .finally(() => { scanBusy = false; });
+    const minLen = Math.round(L.LEDGE.minArt * K * s / minLenDiv);
+    return { x: px, y: py, w, h, minLen, clear, ctx, mask };
   }
 
   // ---------- 绘制 ----------
@@ -573,7 +593,7 @@
     if (mode === 'smash') cancelSmash(false);
     cancelAi();
     mode = 'drag'; samples = []; dragCursor = null; air = null;
-    ledge = null; resetScan();                          // 拎起来就离开台面；拖着时开始扫脚下
+    ledge = null; resetScan(); if (climb) cancelClimb(performance.now()); jumpTgt = null;   // 拎起来就离开台面；拖着时开始扫脚下
     act('carried', { ext: true, forceLoop: true });
     refreshIgnore();
   }
@@ -651,7 +671,7 @@
   function land(kind = 'land', tgt = null) {
     if (shaken) kind = 'dizzy';                          // 摇晕过的不管冲击大小都晕
     shaken = false; shake = null;
-    mode = 'normal'; air = null;
+    mode = 'normal'; air = null; jumpTgt = null;
     resetScan();
     ledge = ledgeOn && tgt ? { ...tgt } : null;
     pos.x = clampWalk(pos.x);
@@ -662,7 +682,8 @@
   }
   function airFrame(dt) {
     // 每帧按脚现在的位置重选落点：脚下第一条台面，没有就是底边。h 是脚到落点的高度，所以先按落点重算
-    const tgt = ledgeOn ? L.ledgeBelow(below, pos.x + FEET_X * K, pos.top + winH(), M.wa.y + M.wa.h) : null;
+    const cand = jumpTgt ? below.concat([jumpTgt]) : below;
+    const tgt = ledgeOn ? L.ledgeBelow(cand, pos.x + FEET_X * K, pos.top + winH(), M.wa.y + M.wa.h) : null;
     const ft = tgt ? tgt.y - winH() : groundTop();
     air.h = Math.max(0, ft - pos.top);
     const r = L.stepPhysics(air, dt, { minX: minX(), maxX: maxX(), maxH: Math.max(0, ft - M.wa.y) });
@@ -798,6 +819,84 @@
     } else { act('pout'); say(tr('smashCancel'), 2500); }
   }
 
+  // ---------- 自己跳：往上跳到台面 / 从台面跳下来 ----------
+  // 隔一阵子（L.JUMP 的间隔）想一次：站在台面上有 downChance 先考虑跳下，否则扫头顶上方一条带找够得着的台面。
+  // 流程：走到起跳点（walk）→ 蓄力（crouch）→ 起跳（air 模式，用现成的落点逻辑接住，目标没了就自然往下掉）。
+  // 任何一步里不再满足 jumpAllowed 就放弃，回 idle。
+  const jumpSnap = ignoreAnim => ({
+    ledgeOn, climbOn, hidden: document.hidden, mode, press, sleeping, yawning, follow, ai: !!aiCur || aiQueue.length > 0,
+    dragHover, pendingGreet, bubble: !!bubble.text, anim: ignoreAnim ? 'idle' : anim.name, animExt: ignoreAnim ? false : anim.ext,
+  });
+  const feetX = () => pos.x + FEET_X * K;
+  function cancelClimb(now) {
+    const walking = climb && climb.phase === 'walk' && anim.name === 'walk' && anim.ext;
+    const crouching = climb && climb.phase === 'crouch' && anim.name === 'crouch';
+    climb = null;
+    jumpAt = now + L.jumpDelay('miss', Math.random);
+    if (walking || crouching) act('idle');
+  }
+  function beginWalk(c, now) {
+    climb = { ...c, phase: 'walk', onLedge: !!ledge, t0: now };
+    if (Math.abs(climb.goalX - pos.x) <= 1.5) startCrouch();
+    else { dir = Math.sign(climb.goalX - pos.x); act('walk', { ext: true, forceLoop: true }); }
+  }
+  function startCrouch() { climb.phase = 'crouch'; act('crouch', { ext: true }); }
+  function tryHopDown(now) {
+    const h = ledge && L.pickHopDown(ledge, feetX(), K, Math.random);
+    if (!h) return false;
+    beginWalk({ kind: 'down', goalX: clampWalk(h.standX - FEET_X * K), dx: h.dx }, now);
+    return true;
+  }
+  function tryClimbUp(now) {
+    const fx = feetX(), fy = pos.top + winH(), s = M.s;
+    const J = L.JUMP;
+    const a = scanArgs(fx, fy - J.upMaxArt * K, fy - J.upMinArt * K + 3, J.reachArt * K, 1);
+    if (!a) { jumpAt = now + L.jumpDelay('miss', Math.random); return; }
+    const tok = { gen: scanGen, onLedge: !!ledge };
+    scanBusy = true; jumpAt = Infinity;               // 结果回来前不再触发
+    invoke('scan_ledges', a).then(raw => {
+      const t = performance.now();
+      const ok = tok.gen === scanGen && !!ledge === tok.onLedge && !climb && L.jumpAllowed(jumpSnap(false)) && M && M.s === s;
+      const pick = ok && ledgeOn ? L.pickClimbTarget(raw.map(l => L.ledgeToLogical(l, s)), feetX(), pos.top + winH(), M.wa.y + M.wa.h, K, Math.random, { winH: winH(), waY: M.wa.y }) : null;
+      if (!pick) { jumpAt = t + L.jumpDelay('miss', Math.random); return; }
+      beginWalk({ kind: 'up', goalX: clampWalk(pick.standX - FEET_X * K), tgt: pick }, t);
+    }).catch(e => { scanFail(e); jumpAt = performance.now() + L.jumpDelay('miss', Math.random); })
+      .finally(() => { scanBusy = false; });
+  }
+  function launchJump() {
+    const c = climb;
+    let plan;
+    if (c.kind === 'up') {
+      const dh = pos.top + winH() - c.tgt.ledge.y;       // 现在脚比台面低多少（台面可能被拖动过）
+      plan = L.planArc(c.tgt.tx - feetX(), dh, L.JUMP.clearArt * K);
+    } else plan = L.planArc(c.dx, 0, 3 * K);
+    const now = performance.now();
+    if (!plan) { cancelClimb(now); return; }
+    climb = null;
+    jumpAt = now + L.jumpDelay('after', Math.random);
+    touch();
+    leaveLedge(plan.vx, plan.vh, 'leap');
+    if (c.kind === 'up') jumpTgt = { ...c.tgt.ledge };
+  }
+  function climbStep(now) {
+    const c = climb;
+    const okAnim = c.phase === 'walk' ? anim.name === 'walk' && anim.ext : anim.name === 'crouch';
+    if (!okAnim || !!ledge !== c.onLedge || !L.jumpAllowed(jumpSnap(true)) || now - c.t0 > L.JUMP.walkMs) { cancelClimb(now); return; }
+    if (c.phase === 'walk') {
+      c.goalX = clampWalk(c.goalX);   // 台面/显示器范围会变：目标始终取当前能走到的
+      const dx = c.goalX - pos.x;
+      if (Math.abs(dx) <= 1.5) { pos.x = c.goalX; startCrouch(); } else dir = Math.sign(dx);
+    } else if (anim.done) launchJump();
+  }
+  function climbTick(now) {
+    if (climb) { climbStep(now); return; }
+    if (!M || now < jumpAt || scanBusy || !L.jumpAllowed(jumpSnap(false))) return;
+    const kind = jumpKind; jumpKind = null;
+    if (kind !== 'up' && ledge && (kind === 'down' || Math.random() < L.JUMP.downChance) && tryHopDown(now)) return;
+    if (kind === 'down') { jumpAt = now + L.jumpDelay('miss', Math.random); return; }
+    tryClimbUp(now);
+  }
+
   // ---------- 主循环 ----------
   function loop(t) {
     // try/finally：任何一帧抛错都只丢这一帧，requestAnimationFrame 一定会再排上，主循环不会停
@@ -819,6 +918,7 @@
       else if (mode === 'air') airFrame(dt);
       else walkStep(dt);
       behaviorTick();
+      climbTick(t);
       scanTick(t);
       aiTick(t);
       if (bubble.text && !bubble.sticky && t > bubble.until) clearBubble();
@@ -831,7 +931,7 @@
   // ---------- 启动 ----------
   async function init() {
     const cfg = await invoke('get_settings');
-    ledgeOn = cfg.ledges !== false;
+    ledgeOn = cfg.ledges !== false; climbOn = cfg.climb !== false;
     await refreshMonitors();
     let outer = { x: 0, y: 0 };
     try { outer = await win.outerPosition(); } catch (e) { /* 用 0,0 */ }
@@ -852,7 +952,7 @@
     T.event.listen('settings-changed', async e => {
       if (e.payload.quiet) { aiQueue = []; if (aiCur && mode === 'normal') { cancelAi(); act('idle'); } }
       if (e.payload.scale !== K) await applyScale(e.payload.scale);
-      ledgeOn = e.payload.ledges !== false;
+      ledgeOn = e.payload.ledges !== false; climbOn = e.payload.climb !== false;
       if (!ledgeOn) below = [];   // 站着的台面由 scanTick 在合适的时候让它掉下去
     });
     // 文件拖到哪了：拖到身上就转头看，离开身上就不看
@@ -903,11 +1003,14 @@
     menuP = null;
     try { menuP = buildToyMenu(); menuP.catch(() => { menuP = null; }); } catch (e) { menuP = null; }  // 预建，第一次右键不卡
     setTimeout(() => { pendingGreet = performance.now(); }, 1500);   // 启动问候
+    jumpAt = performance.now() + L.jumpDelay('first', Math.random);
     setInterval(pollCursor, 50);
     setInterval(syncMonitors, 5000);
     requestAnimationFrame(loop);
   }
   // 排查用：在 WebView2 远程调试里读内部状态（只读，不改任何东西）
-  window.__petDebug = () => ({ cursor, ignoring, mode, lastPhys, pos, K, M, anim: anim && anim.name, ledge, below: below.length, hitCenter: hitAt(FEET_X * K, BUBBLE + (stage.h - 8) * K) });
+  window.__petDebug = () => ({ cursor, ignoring, mode, lastPhys, pos, K, M, anim: anim && anim.name, ledge, below: below.length, climb: climb && { kind: climb.kind, phase: climb.phase }, jumpTgt, jumpIn: Math.round(jumpAt - performance.now()), hitCenter: hitAt(FEET_X * K, BUBBLE + (stage.h - 8) * K) });
+  // 调试：马上试一次自己跳（kind: 'up' | 'down'，不给就和平时一样随机）。照样要满足 jumpAllowed，返回是否排上了
+  window.__petDebug.jump = kind => { jumpKind = kind || null; jumpAt = 0; return L.jumpAllowed(jumpSnap(false)); };
   init().catch(err => { console.error(err); win.show().catch(() => {}); });
 })();

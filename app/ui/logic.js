@@ -75,7 +75,7 @@
     land: 'hop', read: 'think', write: 'think', search: 'think', web: 'think',
     smash: 'sweep', summon: 'wave', oops: 'pout',
     dizzy: 'oops', startle: 'hop', giggle: 'pet',
-    pounce: 'hop', shaken: 'carried', full: 'pet', yawn: 'stretch', bubbles: 'dance', juggle: 'dance',
+    crouch: 'idle', leap: 'hop', pounce: 'hop', shaken: 'carried', full: 'pet', yawn: 'stretch', bubbles: 'dance', juggle: 'dance',
   };
 
   // 沿兜底链找第一个存在的动作；链里都没有就用 idle。depth 防止表里写出环
@@ -379,6 +379,86 @@
     return { min: lo - feetOff, max: hi - feetOff };
   }
 
+  // ---- 自己跳：往上跳到台面、从台面上跳下来 ----
+  // *Art 是美术像素（×K 得逻辑像素）。upMin/upMax：能跳的高度范围（脚底到台面）；reachArt：扫描和落点的水平范围；
+  // hopArt：起跳点离落点最远的水平距离（更远就先走过去）；clearArt：弧顶比台面高多少（落地速度也由它定）；
+  // marginArt：落点离台面端点的余量（物理有拖拽，留着不至于跳偏）；outArt：跳下时落点比台面端点再往外多少；
+  // edgeArt：跳下时最远愿意走多远去够台面的端点；walkMs：走到起跳点的超时
+  // 间隔（毫秒）：成功跳过一次后下一次尝试的随机范围 / 没找到能去的地方后再试 / 启动后第一次
+  const JUMP = {
+    upMinArt: 10, upMaxArt: 64, reachArt: 70, hopArt: 22, clearArt: 10, marginArt: 6, outArt: 6, edgeArt: 100, walkMs: 25000,
+    afterMs: [30000, 100000], missMs: [15000, 30000], firstMs: [15000, 40000], downChance: 0.45,
+  };
+  const jumpDelay = (kind, rand, T = JUMP) => { const r = T[kind + 'Ms']; return r[0] + rand() * (r[1] - r[0]); };
+
+  // 能不能自己起跳：只在没人动它、没有别的事在演的时候。s 是 pet.js 当前状态的快照
+  function jumpAllowed(s) {
+    return !!s.ledgeOn && !!s.climbOn && !s.bubble && !s.hidden && s.mode === 'normal' && !s.press && !s.sleeping && !s.yawning && !s.follow
+      && !s.ai && !s.dragHover && !s.pendingGreet && (s.anim === 'idle' || s.anim === 'walk') && !s.animExt;
+  }
+
+  // 模拟一段弹道（和空中物理同一套 stepPhysics，含拖拽）：从 h=H0 出发，返回弧顶高度和下降时穿过 H0+dh 的水平位移
+  function simArc(vx, vh, dh, P = PHYS) {
+    const H0 = 5000, d = 1 / 240;
+    let s = { x: 0, h: H0, vx, vh, floaty: false }, apex = 0;
+    const env = { minX: -1e9, maxX: 1e9, maxH: 1e9 };
+    for (let i = 0; i < 960; i++) {
+      const prev = s.h;
+      s = stepPhysics(s, d, env);
+      apex = Math.max(apex, s.h - H0);
+      if (s.vh < 0 && prev > H0 + dh && s.h <= H0 + dh) return { apex, x: s.x, t: (i + 1) * d };
+    }
+    return { apex, x: NaN, t: NaN };
+  }
+  // 起跳初速：水平 dx（正右）、竖直 dh（落点比脚高多少，向上为正，可为负/0），弧顶超出落点 clear。
+  // 先按无拖拽公式给初值，再用模拟校正（拖拽会让弧顶矮一点、水平走短一点）。失败返回 null
+  function planArc(dx, dh, clear, P = PHYS) {
+    let vh = Math.sqrt(2 * P.gravity * (Math.max(dh, 0) + clear));
+    let vx = dx / ((vh + Math.sqrt(Math.max(0, vh * vh - 2 * P.gravity * dh))) / P.gravity);
+    for (let i = 0; i < 12; i++) {
+      const r = simArc(vx, vh, dh, P);
+      if (r.apex < Math.max(dh, 0) + clear * 0.9) { vh *= 1.03; continue; }
+      if (!isFinite(r.x)) return null;
+      if (Math.abs(r.x - dx) < 1) return { vx, vh, t: r.t };
+      vx = Math.abs(r.x) < 1e-6 ? vx * 2 : vx * dx / r.x;
+    }
+    const r = simArc(vx, vh, dh, P);
+    return isFinite(r.x) && Math.abs(r.x - dx) < 6 ? { vx, vh, t: r.t } : null;
+  }
+
+  // 从扫描结果里挑一个能跳上去的台面。list 是逻辑像素台面；fx、fy 是脚的位置；groundY 是底边。
+  // 返回 {ledge, tx(落点脚 x), standX(起跳脚 x), dh} 或 null。bottom（块的下沿）、底边本身、太低/太高/够不着的都不要
+  // lim = {winH, waY}：弧顶（台面 - 窗口高 - clear）不能超出工作区上沿，airFrame 会在那里把它顶回去
+function pickClimbTarget(list, fx, fy, groundY, K, rand, lim, T = JUMP, endArt = LEDGE.endArt) {
+    const out = [];
+    for (const l of list || []) {
+      const dh = fy - l.y;
+      if (lim && l.y - lim.winH - T.clearArt * K < lim.waY) continue;
+      if (l.bottom || l.y >= groundY - 2 || dh < T.upMinArt * K || dh > T.upMaxArt * K) continue;
+      const pad = (endArt + T.marginArt) * K;
+      const a = Math.max(l.x0 + pad, fx - T.reachArt * K), b = Math.min(l.x1 - pad, fx + T.reachArt * K);
+      if (a > b) continue;
+      const tx = a + (b - a) * rand();
+      const hop = T.hopArt * K, need = tx - fx;
+      const standX = Math.abs(need) <= hop ? fx : tx - Math.sign(need) * hop * 0.6;
+      out.push({ ledge: l, tx, standX, dh });
+    }
+    return out.length ? out[Math.floor(rand() * out.length)] : null;
+  }
+
+  // 站在台面上想跳下去：挑一个真实的端点（open 的一头不算），够得着（edgeArt 以内）才行。
+  // 返回 {outDir(往外的方向 ±1), standX(走到这儿起跳，就是 ledgeWalkRange 的边), dx(落点相对起跳点的水平距离)} 或 null
+  function pickHopDown(ledge, fx, K, rand, T = JUMP, endArt = LEDGE.endArt) {
+    const c = [];
+    if (!ledge.open0) c.push({ outDir: -1, edge: ledge.x0 });
+    if (!ledge.open1) c.push({ outDir: 1, edge: ledge.x1 });
+    const ok = c.map(e => ({ ...e, standX: e.edge - e.outDir * endArt * K }))
+      .filter(e => Math.abs(e.standX - fx) <= T.edgeArt * K);
+    if (!ok.length) return null;
+    const e = ok[Math.floor(rand() * ok.length)];
+    return { outDir: e.outDir, standX: e.standX, dx: e.outDir * (endArt + T.outArt) * K };
+  }
+
   const baseName = p => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 
   return {
@@ -388,5 +468,6 @@
     resolveMove, idleWait, pickNext, mapEvent, enqueue, toWindow, hitTest, pickMonitor,
     stepPhysics, releaseVelocity, bubbleLayout, baseName, cut,
     LEDGE, ledgeToLogical, ledgeBelow, ledgeTrack, ledgeWalkRange,
+    JUMP, jumpDelay, jumpAllowed, simArc, planArc, pickClimbTarget, pickHopDown,
   };
 });

@@ -18,11 +18,13 @@ pub struct Settings {
     pub quiet: bool,
     /// 台面：允许站到屏幕上的横条（窗口上沿等）上。会定时读取脚附近一小条屏幕的色块，不存不发
     pub ledges: bool,
+    /// 自己跳上跳下（依赖 ledges）
+    pub climb: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { scale: 3, quiet: false, ledges: true }
+        Settings { scale: 3, quiet: false, ledges: true, climb: true }
     }
 }
 

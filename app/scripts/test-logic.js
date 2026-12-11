@@ -331,4 +331,59 @@ t('台面：可走范围、物理换逻辑', () => {
   assert(L.LEDGE.missMax === 2 && L.LEDGE.stepOff === 0.35 && L.LEDGE.minArt === 32);
 });
 
+t('自己跳：弹道规划、选台面、选跳下的端点、限制条件', () => {
+  // 弹道：用真实 stepPhysics 从地面飞一遍，下降穿过台面高度时水平位移就是 dx，弧顶高出台面约 clear
+  for (const [dx, dh, clear] of [[40, 150, 30], [-90, 60, 30], [10, 190, 40], [27, 0, 9], [-27, 0, 9]]) {
+    const p = L.planArc(dx, dh, clear);
+    assert(p, `plan ${dx},${dh}`);
+    const r = L.simArc(p.vx, p.vh, dh);
+    assert(Math.abs(r.x - dx) < 6, `dx ${dx} got ${r.x}`);
+    assert(r.apex >= Math.max(dh, 0) + clear * 0.9 - 1, `apex ${dh} ${r.apex}`);
+    let s = { x: 0, h: 0, vx: p.vx, vh: p.vh, floaty: false }, hit = null;
+    for (let i = 0; i < 2000 && !hit; i++) {
+      const prev = s.h;
+      s = L.stepPhysics(s, 1 / 120, { minX: -1e9, maxX: 1e9, maxH: 1e9 });
+      if (prev > dh && s.h <= dh && s.vh < 0 || s.landed) hit = s;
+    }
+    assert(hit && Math.abs(hit.x - dx) < 6, 'flight ' + dx);
+    assert(-hit.vh < L.DIZZY.vy || hit.landed, 'soft landing');
+  }
+  const K = 3, groundY = 1000, fy = 1000, fx = 500;
+  const mk = (y, x0, x1, extra) => ({ y, x0, x1, open0: false, open1: false, bottom: false, ...extra });
+  const list = [mk(820, 300, 900), mk(985, 300, 900), mk(990, 300, 900), mk(700, 300, 900, { bottom: true }), mk(500, 300, 900), mk(820, 1200, 1500), mk(830, 520, 530)];
+  const pick = L.pickClimbTarget(list, fx, fy, groundY, K, () => 0.5);
+  assert(pick && pick.ledge.y === 820 && pick.ledge.x0 === 300, '180 高、够得着、非 bottom 的');
+  assert(pick.tx >= 300 + 9 * 3 && pick.tx <= 900 - 9 * 3 && Math.abs(pick.tx - fx) <= 70 * K && pick.dh === 180);
+  assert.strictEqual(L.pickClimbTarget([mk(985, 0, 2000), mk(990, 0, 2000), mk(700, 0, 2000, { bottom: true })], fx, fy, groundY, K, Math.random), null); // 太低、贴地、bottom
+  assert.strictEqual(L.pickClimbTarget([mk(500, 0, 2000)], fx, fy, groundY, K, Math.random), null);   // 高出 500 > 64*3
+  assert.strictEqual(L.pickClimbTarget([mk(820, 1200, 1500)], fx, fy, groundY, K, Math.random), null); // 水平够不着
+  assert.strictEqual(L.pickClimbTarget([mk(820, 515, 540)], fx, fy, groundY, K, Math.random), null);   // 太窄，留不出落点余量
+  // 远处的台面：起跳点在落点边上 hop 内，不用一路走到正下方
+  const far = L.pickClimbTarget([mk(820, 650, 900)], fx, fy, groundY, K, () => 0);
+  assert(far && Math.abs(far.tx - far.standX) <= L.JUMP.hopArt * K && far.standX > fx);
+  assert.strictEqual(L.pickClimbTarget([mk(820, 300, 900)], 600, fy, groundY, K, () => 0.5).standX, 600);   // 够近：原地跳
+  // 天花板：弧顶超出工作区上沿的不要（winH 198、clear 30：台面 y 至少 waY+228）
+  assert.strictEqual(L.pickClimbTarget([mk(820, 300, 900)], fx, fy, groundY, K, Math.random, { winH: 198, waY: 700 }), null);
+  assert(L.pickClimbTarget([mk(820, 300, 900)], fx, fy, groundY, K, Math.random, { winH: 198, waY: 590 }));
+  assert.strictEqual(L.pickClimbTarget(null, fx, fy, groundY, K, Math.random), null);
+  // 跳下
+  const led = mk(500, 300, 1000);
+  const h1 = L.pickHopDown(led, 330, K, () => 0);
+  assert(h1 && h1.outDir === -1 && h1.standX === 300 + 9 && h1.dx === -(3 + 6) * 3);
+  assert.strictEqual(L.pickHopDown(led, 650, K, Math.random), null);                       // 两头都够不着
+  assert.strictEqual(L.pickHopDown({ ...led, open0: true, open1: true }, 330, K, Math.random), null);   // 没有真端点
+  assert.strictEqual(L.pickHopDown({ ...led, open0: true }, 330, K, Math.random), null);
+  assert.strictEqual(L.pickHopDown({ ...led, open0: true }, 880, K, () => 0).outDir, 1);
+  // 条件：任何一项占着都不跳
+  const free = { ledgeOn: true, climbOn: true, hidden: false, mode: 'normal', press: null, sleeping: false, yawning: false, follow: null, ai: false, dragHover: false, pendingGreet: 0, bubble: false, anim: 'idle', animExt: false };
+  assert(L.jumpAllowed(free) && L.jumpAllowed({ ...free, anim: 'walk' }));
+  for (const bad of [{ ledgeOn: false }, { climbOn: false }, { hidden: true }, { mode: 'air' }, { mode: 'smash' }, { mode: 'drag' }, { press: {} }, { sleeping: true }, { yawning: true },
+    { follow: {} }, { ai: true }, { dragHover: true }, { pendingGreet: 1 }, { bubble: true }, { anim: 'pounce' }, { anim: 'hop' }, { anim: 'sleep' }, { anim: 'read' }, { animExt: true }])
+    assert(!L.jumpAllowed({ ...free, ...bad }), JSON.stringify(bad));
+  const lo = L.jumpDelay('after', () => 0), hi = L.jumpDelay('after', () => 1);
+  assert(lo === 30000 && hi === 100000 && L.jumpDelay('miss', () => 0) === 15000 && L.jumpDelay('first', () => 1) === 40000);
+  for (const n of ['crouch', 'leap']) assert(ART.moves[n] && ART.moves[L.resolveMove(ART.moves, n)], n);
+  assert(ART.moves.leap.loop && !ART.moves.crouch.loop);
+});
+
 console.log(`\n${n} 组测试通过`);

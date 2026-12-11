@@ -8,6 +8,11 @@
       "name": "clawd-pet",
       "source": "./plugin",
       "description": "Desktop pet companion: Clawd acts out Claude Code's tool calls and session state, and the AI can make it talk and emote."
+    },
+    {
+      "name": "clawd-pet-lite",
+      "source": "./plugin-lite",
+      "description": "Hooks only, no MCP tools: Clawd acts out Claude Code's tool calls and session state. Zero context cost, the AI gets no extra tool definitions or instructions. Don't install together with clawd-pet."
     }
   ]
 }

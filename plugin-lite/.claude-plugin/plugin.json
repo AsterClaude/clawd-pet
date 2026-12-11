@@ -1,0 +1,9 @@
+{
+  "name": "clawd-pet-lite",
+  "version": "0.3.0",
+  "description": "Hooks only, no MCP tools: Clawd acts out Claude Code's tool calls and session state. Zero context cost, the AI gets no extra tool definitions or instructions. Don't install together with clawd-pet.",
+  "author": { "name": "AsterClaude" },
+  "homepage": "https://github.com/AsterClaude/clawd-pet",
+  "repository": "https://github.com/AsterClaude/clawd-pet",
+  "license": "Unlicense"
+}

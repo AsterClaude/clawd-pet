@@ -15,6 +15,8 @@ const NOTIFY = path.join(PLUGIN_DIR, 'scripts', 'notify.js');
 const SERVER = path.join(PLUGIN_DIR, 'mcp', 'server.js');
 const { toEvent } = require(NOTIFY);
 const endpoint = require(path.join(PLUGIN_DIR, 'lib', 'endpoint.js'));
+const REPO_DIR = path.resolve(PLUGIN_DIR, '..');
+const syncLite = require(path.join(REPO_DIR, 'scripts', 'sync-lite.js'));
 
 const TOKEN = 'a'.repeat(32);
 // 与 docs/PROTOCOL.md「AI 可点播的动作」一致。这里写死一份，用来发现有人改了 server.js 却没改协议。
@@ -516,7 +518,7 @@ test('MCP：握手、tools/list、tools/call、错误处理', async () => {
       assert.strictEqual(init.result.protocolVersion, '2025-06-18', '回显客户端版本');
       assert.deepStrictEqual(init.result.capabilities, { tools: {} });
       assert.strictEqual(init.result.serverInfo.name, 'clawd-pet');
-      assert.strictEqual(init.result.serverInfo.version, '0.2.0');
+      assert.strictEqual(init.result.serverInfo.version, '0.3.0');
       assert.ok(init.result.instructions.includes('pet_say'));
       mcp.notify('notifications/initialized', {});
 
@@ -580,6 +582,40 @@ test('MCP：桌宠没开时返回「没送到」，不是 isError', async () => 
       mcp.close();
     }
   });
+});
+
+// ---------- plugin-lite ----------
+
+test('plugin-lite：共享文件与 plugin/ 逐字节一致（漂移时运行 node scripts/sync-lite.js）', () => {
+  const drifted = syncLite.driftedFiles();
+  assert.deepStrictEqual(drifted, [], `漂移：${drifted.join(', ')}`);
+});
+
+test('plugin-lite：只有 hooks 没有 MCP，manifest 与 marketplace 对得上', () => {
+  const LITE = syncLite.LITE;
+  const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.ok(!fs.existsSync(path.join(LITE, '.mcp.json')), 'lite 不能带 .mcp.json');
+  assert.ok(!fs.existsSync(path.join(LITE, 'mcp')), 'lite 不能带 mcp/');
+
+  const full = readJson(path.join(PLUGIN_DIR, '.claude-plugin', 'plugin.json'));
+  const lite = readJson(path.join(LITE, '.claude-plugin', 'plugin.json'));
+  assert.strictEqual(lite.name, 'clawd-pet-lite');
+  assert.strictEqual(lite.version, full.version, 'lite 与完整版版本号必须一致');
+  assert.ok(lite.description.includes('MCP'), 'description 要说明没有 MCP');
+
+  // 安装后插件只能用自己目录里的文件，hooks 不能引用上级目录。
+  const liteHooks = fs.readFileSync(path.join(LITE, 'hooks', 'hooks.json'), 'utf8');
+  assert.ok(!liteHooks.includes('..'), 'lite 的 hooks 不能引用 ..');
+  assert.ok(!liteHooks.includes('mcp'), 'lite 的 hooks 不能提到 MCP');
+
+  const market = readJson(path.join(REPO_DIR, '.claude-plugin', 'marketplace.json'));
+  const byName = new Map(market.plugins.map((p) => [p.name, p]));
+  for (const [name, dir] of [['clawd-pet', 'plugin'], ['clawd-pet-lite', 'plugin-lite']]) {
+    const entry = byName.get(name);
+    assert.ok(entry, `marketplace 缺少 ${name}`);
+    assert.strictEqual(entry.source, `./${dir}`, `${name} 的 source`);
+    assert.ok(fs.existsSync(path.join(REPO_DIR, dir, '.claude-plugin', 'plugin.json')), `${dir} 缺 plugin.json`);
+  }
 });
 
 // ---------- 运行 ----------
