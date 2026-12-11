@@ -37,3 +37,5 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+# 不带调试信息：调试信息会把编译机上的源文件路径写进 exe（panic 路径由 build-release.js 的 --remap-path-prefix 处理）
+debug = false

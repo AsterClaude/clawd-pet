@@ -71,7 +71,7 @@ Perching is on by default. To turn it off, uncheck **Perch on ledges** in the tr
 
 ### The pet
 
-Download the Windows installer (`.msi` or `-setup.exe`) from [Releases](https://github.com/AsterClaude/clawd-pet/releases). It needs WebView2, which ships with Windows 10/11.
+Download the Windows installer (`.msi` or `-setup.exe`) from [Releases](https://github.com/AsterClaude/clawd-pet/releases). It needs WebView2, which ships with Windows 10/11. What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
 ### Claude Code plugin (optional)
 
@@ -97,6 +97,8 @@ cd app
 npm install
 npx tauri build
 ```
+
+For a public release build, run `npm run release` from `app/` instead of `npx tauri build`. It produces the same installer, but first rewrites local paths (your user folder, the Cargo and Rustup caches, the source folder) to neutral names, and fails if any of them is still in the exe.
 
 Preview animations: `node art/sheet.js out.png idle:0,10,20 smash:all`. Regenerate the README GIFs: `cd art && npm install && node gif.js`.
 
