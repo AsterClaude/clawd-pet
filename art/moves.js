@@ -423,6 +423,16 @@ const moves = {
     }
   })],
 
+  // 一个回合在进行（模型在想、在写长内容，还没有具体工具事件）：Clawd 蹲低、侧身，面前地上摆一台侧视的薄电脑，伸手敲键盘。
+  // 和 typing 的区别：typing 是电脑立在身前、只见屏幕背面；这里是身侧的一台，细细的底座加一块向后仰的屏幕。不加特效。
+  laptop: ['掏电脑干活', seq(48, (g, t) => {
+    const k = Math.floor(t / 2) % 2, blink = t === 30 || t === 31;
+    clawd(g, { turn: 1, lean: 1, sq: 1, dy: 1, legs: [3, 3, 3, 3], lx: 1, ly: 1, eyes: blink ? 'shut' : 'open', armL: k ? 1 : 0, armR: 3 + k });
+    // 电脑（侧视）：小小一台紧贴在身前，薄底座加一小块向后仰的屏幕，手直接按在键盘上
+    g.R(C.grey, 37, 35, 8, 1); g.R(C.dark, 37, 36, 8, 1);
+    for (let j = 0; j < 5; j++) { g.R(C.grey, 44 + (j > 2 ? 1 : 0), 34 - j, 1, 1); g.R(C.dark, 45 + (j > 2 ? 1 : 0), 34 - j, 1, 1); }
+  })],
+
   read: ['戴眼镜看书', seq(48, (g, t) => {
     const k = t % 24, flip = span(k, 20, 24);
     clawd(g, { armL: null, armR: null, lx: flip ? 0 : k < 10 ? -1 : 1, ly: 1, eyes: t === 30 || t === 31 ? 'shut' : 'open', flower: { dx: k === 0 ? 1 : 0 } });
@@ -709,7 +719,8 @@ const meta = {
   idle: { loop: true }, umbrella: { loop: true }, dance: { loop: true }, ask: { loop: true },
   walk: { loop: true }, carried: { loop: true }, fall: { loop: true }, sleep: { loop: true }, giggle: { loop: true },
   shaken: { loop: true }, leap: { loop: true }, bubbles: { loop: true }, juggle: { loop: true },
-  typing: { loop: true }, search: { loop: true }, web: { loop: true },
+  typing: { loop: true, label: [27, 15] }, laptop: { loop: true }, search: { loop: true, label: [27, 15] }, web: { loop: true, label: [14, 15] },
+  summon: { label: [27, 12] }, think: { label: [16, 15] },
   read: { loop: true, label: [45, 19] },
   write: { loop: true, label: [45, 23] },
   smash: { label: [47, 23], labelUntil: 34, hit: 34 },

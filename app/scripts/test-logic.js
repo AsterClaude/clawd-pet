@@ -61,7 +61,7 @@ t('事件→动作映射', () => {
   for (const [a, e] of Object.entries(map)) assert.strictEqual(mv({ kind: 'tool', action: a }), e, a);
   assert.strictEqual(m({ kind: 'tool', action: 'read', target: 'a.md' }).label, 'a.md');
   assert.strictEqual(m({ kind: 'tool', action: 'delete', target: 'old' }).label, 'old');
-  assert.strictEqual(m({ kind: 'tool', action: 'search', target: 'foo' }).label, null);
+  assert.strictEqual(m({ kind: 'tool', action: 'search', target: 'foo' }).label, 'foo');
   assert.strictEqual(m({ kind: 'tool', action: 'read', target: 'x'.repeat(100) }).label.length, 60);
   assert.strictEqual(mv({ kind: 'fail' }), 'oops');
   const ask = m({ kind: 'notify', type: 'permission' });
@@ -79,6 +79,54 @@ t('事件→动作映射', () => {
   assert.strictEqual(m({ kind: 'emote', move: 'carried' }), null);
   assert.strictEqual(m({ kind: 'weird' }), null);
   assert.strictEqual(m(null), null);
+});
+t('busy：开始、刷新、结束、过期', () => {
+  const T = L.BUSY_TTL_MS, ev = (kind, type, session) => ({ kind, type, session });
+  assert.strictEqual(L.mapEvent(ev('notify', 'busy', 'a')), null);       // busy 自己不演
+  let s = L.busyStep({}, ev('notify', 'busy', 'a'), 1000);
+  assert.deepStrictEqual(s, { a: 1000 }); assert(L.isBusy(s, 1000));
+  s = L.busyStep(s, { kind: 'tool', action: 'read', session: 'a' }, 5000);   // 工具事件刷新
+  assert.strictEqual(s.a, 5000);
+  s = L.busyStep(s, { kind: 'fail', session: 'a' }, 6000); assert.strictEqual(s.a, 6000);
+  s = L.busyStep(s, ev('notify', 'busy', 'b'), 7000);                         // 多个 session 互不影响
+  assert.deepStrictEqual(Object.keys(s).sort(), ['a', 'b']);
+  s = L.busyStep(s, ev('notify', 'permission', 'a'), 8000);                   // permission 不清除，只刷新
+  assert.strictEqual(s.a, 8000);
+  s = L.busyStep(s, ev('notify', 'subagent_done', 'a'), 8500); assert.strictEqual(s.a, 8500);
+  s = L.busyStep(s, ev('notify', 'permission', 'zz'), 9000); assert(!('zz' in s));   // 没在忙的不会被 permission 拉起来
+  s = L.busyStep(s, ev('notify', 'done', 'a'), 9500); assert.deepStrictEqual(Object.keys(s), ['b']);
+  s = L.busyStep(s, ev('notify', 'idle', 'b'), 9600); assert(!L.isBusy(s, 9600));
+  assert.deepStrictEqual(L.busyStep({}, { kind: 'tool', action: 'read', session: 'q' }, 1), {});   // 迟到的 tool/fail 不会让没在忙的 session 又忙起来
+  assert.deepStrictEqual(L.busyStep({}, { kind: 'fail', session: 'q' }, 1), {});
+  const may = L.busyMayStart;
+  assert(may({ name: 'idle', ext: false }) && may({ name: 'look', ext: true, done: true }));
+  for (const bad of [{ name: 'pet', ext: false }, { name: 'pout', ext: false }, { name: 'land', ext: false }, { name: 'wave', ext: false }, { name: 'idle', ext: true }, { name: 'pounce', ext: true, done: false }])
+    assert(!may(bad), JSON.stringify(bad));
+  s = L.busyStep({}, ev('notify', 'busy', 'c'), 0);
+  assert(L.isBusy(s, T - 1) && !L.isBusy(s, T));                              // 没事件满 TTL 就当打断了
+  assert.deepStrictEqual(L.busyStep(s, null, T), {});                         // 过期的在下一次记账时清掉
+  s = L.busyStep(s, ev('notify', 'session_end', 'c'), 10); assert.deepStrictEqual(s, {});
+  const orig = { a: 1 }; L.busyStep(orig, ev('notify', 'done', 'a'), 2); assert.deepStrictEqual(orig, { a: 1 });   // 不改原对象
+  assert.deepStrictEqual(L.busyStep({}, ev('notify', 'busy', undefined), 5), { '': 5 });   // 没有 session 也记
+  assert(ART.moves.laptop && ART.moves.laptop.loop && ART.moves.laptop.frames.length > 0);
+  assert.strictEqual(L.resolveMove({ typing: 1 }, 'laptop'), 'typing');       // 没画 laptop 时退回 typing
+});
+t('标签：typing/search/web/summon/other 也带，按动作截断', () => {
+  const lab = (action, target) => L.mapEvent({ kind: 'tool', action, target }).label;
+  assert.strictEqual(lab('run', 'npm run build -- --watch --verbose'), 'npm run build -- --watch');   // 24 字
+  assert.strictEqual(lab('run', 'ls'), 'ls');
+  assert.strictEqual(lab('search', 'TODO'), 'TODO');
+  assert.strictEqual(lab('web', 'example.com'), 'example.com');
+  assert.strictEqual(lab('agent', '查日志'), '查日志');
+  assert.strictEqual(lab('other', 'pet_say'), 'pet_say');
+  assert.strictEqual(lab('other', ''), null);
+  assert.strictEqual(lab('read', 'x'.repeat(100)).length, 60);          // 原有的 read/write/smash 照旧
+  assert.strictEqual(lab('web', 'w'.repeat(100)).length, 28);
+  assert.strictEqual(L.mapEvent({ kind: 'fail', target: 'x' }).label, null);
+  assert.strictEqual(L.mapEvent({ kind: 'emote', move: 'think' }).label, null);
+  // 每个会带标签的动作都得有锚点，否则标签永远显示不出来（smash 在 pet.js 里有默认锚点）
+  for (const mv of Object.keys(L.LABELED).filter(m => m !== 'smash')) assert(Array.isArray(ART.moves[mv] && ART.moves[mv].label), mv + ' 缺 label 锚点');
+  assert(!Array.isArray(ART.moves.laptop.label));                                      // busy 的 laptop 没有 target，不带标签
 });
 t('队列：同 action 合并、最多 3 个、丢最旧', () => {
   let q = [];

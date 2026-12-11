@@ -25,13 +25,14 @@ const TOOL_ACTIONS = new Map([
 ]);
 
 // notify 的 type。argv[2] 只能是这些值，别的不发。
-const NOTIFY_TYPES = new Set(['permission', 'idle', 'done', 'subagent_done', 'session_start', 'session_end']);
+const NOTIFY_TYPES = new Set(['permission', 'idle', 'done', 'subagent_done', 'session_start', 'session_end', 'busy']);
 const NOTIFICATION_KIND = { permission_prompt: 'permission', idle_prompt: 'idle' };
 const HOOK_NOTIFY_TYPE = {
   Stop: 'done',
   SubagentStop: 'subagent_done',
   SessionStart: 'session_start',
   SessionEnd: 'session_end',
+  UserPromptSubmit: 'busy',
 };
 
 const DELETE_COMMANDS = new Set(['rm', 'del', 'erase', 'rmdir', 'rd', 'remove-item', 'ri', 'unlink']);
@@ -116,6 +117,68 @@ function deleteTarget(command) {
   return result;
 }
 
+// 标签里可能带出密钥：在 hook 进程里就抹掉，原文不会离开这里。宁可多抹：只为显示，抹错不影响功能。
+// 顺序：先按命令段抹（-p、-u 这类只对特定命令才是密码），再抹“某某=值 / --token 值 / Authorization: 值”，最后抹剩下的长串 token 样子的字符。
+const SECRET_NAME = '[\\w.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|access[_-]?key|credential|auth)[\\w.-]*';
+const BOUND = '(^|[\\s;&|(?\'"])';                                 // 关键字前面可以是空白、分隔符、引号、URL 查询串的 ? 和 &
+const VALUE = '("[^"]*"|\'[^\']*\'|[^\\s"\']+)';
+const PASSWORD_P_TOOLS = new Set(['mysql', 'mariadb', 'mysqldump', 'mysqladmin', 'sshpass', 'mongo', 'mongosh']);   // psql、redis-cli 的 -p 是端口，不在里面
+const REDIS_RULE = new RegExp('(^|\\s)(-a|--pass|--askpass)(?:\\s*=\\s*|\\s+|(?=[^\\s=-]))' + VALUE, 'g');
+const USER_PW_TOOLS = new Set(['curl', 'wget', 'http', 'https', 'xh', 'aria2c']);
+
+// 这一段命令的程序名（跳过 sudo、env、VAR=x 前缀）；docker login 连子命令一起返回
+function segmentTool(seg) {
+  const words = seg.trim().split(/\s+/);
+  let i = 0, wrapper = '';
+  for (; i < words.length; i++) {
+    const w = words[i], lw = w.toLowerCase();
+    if (/^[A-Za-z_]\w*=/.test(w)) continue;
+    if (['sudo', 'env', 'command', 'exec', 'nohup'].includes(lw)) { wrapper = lw; continue; }
+    if (wrapper && w.startsWith('-')) {                                // 包装命令自己的选项：sudo -u bob、env -u X，带参数的连参数一起跳
+      if ((wrapper === 'sudo' && /^-[ughpCDRTU]$/.test(w)) || (wrapper === 'env' && /^-[uCS]$/.test(w))) i++;
+      continue;
+    }
+    break;
+  }
+  const name = (words[i] || '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+  return name === 'docker' && (words[i + 1] || '').toLowerCase() === 'login' ? 'docker login' : name;
+}
+const P_RULE = new RegExp('(^|\\s)-p(?:\\s+|(?=[^\\s-]))' + VALUE, 'g');
+const U_RULE = new RegExp('(^|\\s)(-u|--user|--proxy-user)(?:\\s*=\\s*|\\s+|(?=[^\\s=-]))' + VALUE, 'g');
+function maskSegments(s) {
+  return s.split(/(&&|\|\||;|\||\r\n|\r|\n)/).map((seg, i) => {
+    if (i % 2) return seg;                                          // 分隔符原样
+    const tool = segmentTool(seg);
+    if (PASSWORD_P_TOOLS.has(tool) || tool === 'docker login') seg = seg.replace(P_RULE, '$1-p …');
+    if (tool === 'redis-cli') seg = seg.replace(REDIS_RULE, '$1$2 …');
+    if (USER_PW_TOOLS.has(tool)) seg = seg.replace(U_RULE, '$1$2 …');
+    return seg;
+  }).join('');
+}
+const MASK_RULES = [
+  [/(:\/\/[^\s/:@]*:)[^\s/@]+@/g, '$1…@'],                                    // https://user:pass@host
+  [/(:\/\/)(?:[A-Za-z0-9_-]{20,}|(?:gh[pousr]_|github_pat_|glpat-|xox[abp]-|sk-)[\w-]+)@/g, '$1…@'],   // https://token@host
+  [/\b(authorization|proxy-authorization|x-api-key|x-auth-token|cookie|set-cookie)(\s*[:=]\s*)[^"'\n]*/gi, '$1$2…'],
+  [/\b(bearer|basic)\s+[^\s"']+/gi, '$1 …'],
+  [new RegExp(BOUND + '(--otp)(\\s*=\\s*|\\s+)' + VALUE, 'gi'), '$1$2$3…'],
+  [new RegExp(BOUND + '(--?' + SECRET_NAME + ')(\\s*=\\s*|\\s+)' + VALUE, 'gi'), '$1$2$3…'],   // --token x、--password=x
+  [new RegExp(BOUND + '(' + SECRET_NAME + ')(\\s*[=:]\\s*)' + VALUE, 'gi'), '$1$2$3…'],      // PASSWORD=x、token: x
+];
+// 长得像 token 的一长串；紧挨着 / 或 \ 的是路径的一段，不抹
+const LONG_RUN = /[A-Za-z0-9_-]{20,}/g;
+const maskLongRuns = (s) => s.replace(LONG_RUN, (m, off, all) => (/[/\\]/.test(all[off - 1] || '') || /[/\\]/.test(all[off + m.length] || '') ? m : '…'));
+function maskSecrets(s) {
+  const t = MASK_RULES.reduce((acc, [re, to]) => acc.replace(re, to), maskSegments(str(s)));
+  return maskLongRuns(t);
+}
+
+// 未知 / MCP 工具只给个短名：mcp__plugin_x_y__pet_say → pet_say
+function shortToolName(name) {
+  const s = str(name);
+  const i = s.lastIndexOf('__');
+  return clip(s.startsWith('mcp__') && i > 4 ? s.slice(i + 2) : s, 30);
+}
+
 function normalizeTool(name, input) {
   const tool = str(name);
 
@@ -123,7 +186,7 @@ function normalizeTool(name, input) {
     const command = str(input.command);
     const del = deleteTarget(command);
     if (del !== null) return { action: 'delete', target: del };
-    return { action: 'run', target: clip(oneLine(command), 40) };
+    return { action: 'run', target: clip(maskSecrets(oneLine(command)), 40) };
   }
 
   // mcp__ 前缀的工具和未知工具都不在表里，落到 other。
@@ -135,16 +198,16 @@ function normalizeTool(name, input) {
       target = baseName(str(input.file_path) || str(input.notebook_path));
       break;
     case 'search':
-      target = str(input.pattern) || str(input.query);
+      target = maskSecrets(str(input.pattern) || str(input.query));
       break;
     case 'web':
-      target = tool === 'WebFetch' ? hostOf(input.url) : str(input.query);
+      target = maskSecrets(tool === 'WebFetch' ? hostOf(input.url) : str(input.query));
       break;
     case 'agent':
-      target = str(input.description);
+      target = maskSecrets(str(input.description));
       break;
     default:
-      target = '';
+      target = shortToolName(tool);
   }
   return { action, target: clip(target) };
 }
@@ -230,4 +293,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { toEvent, normalizeTool, deleteTarget, tokenize };
+module.exports = { toEvent, normalizeTool, deleteTarget, tokenize, maskSecrets, shortToolName };

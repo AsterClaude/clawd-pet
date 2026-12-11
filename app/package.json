@@ -1,6 +1,6 @@
 {
   "name": "clawd-pet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Clawd desktop pet: drop files on it and it smashes them into the Recycle Bin",
   "scripts": {

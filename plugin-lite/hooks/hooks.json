@@ -30,6 +30,13 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/notify.js\" busy", "timeout": 2 }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

@@ -71,7 +71,7 @@
 
   // 动作还没画时的替身。画好后 art.js 里有了同名动作，这张表自动不再生效。
   const FALLBACK = {
-    walk: 'idle', stretch: 'hop', typing: 'think', sleep: 'idle', carried: 'idle', fall: 'idle',
+    walk: 'idle', stretch: 'hop', typing: 'think', laptop: 'typing', sleep: 'idle', carried: 'idle', fall: 'idle',
     land: 'hop', read: 'think', write: 'think', search: 'think', web: 'think',
     smash: 'sweep', summon: 'wave', oops: 'pout',
     dizzy: 'oops', startle: 'hop', giggle: 'pet',
@@ -113,10 +113,38 @@
     read: 'read', write: 'write', search: 'search', web: 'web', run: 'typing',
     delete: 'smash', agent: 'summon', other: 'think',
   };
-  // 只有这几个动作会把 target 写成小标签
-  const LABELED = ['read', 'write', 'smash'];
+  // 这几个动作会把 target 写成小标签（think 对应 other：MCP/未知工具的短名）。值是最多显示的字数；
+  // 命令、搜索词这类长内容短一些，免得盖住道具。超出的部分页面上还有 CSS 省略号兜底
+  const LABELED = { read: 60, write: 60, smash: 60, typing: 24, search: 28, web: 28, summon: 28, think: 24 };
   const NOTIFY_MOVE = { idle: 'look', done: 'done', subagent_done: 'hop', session_start: 'wave' };
   const ASK_MAX_MS = 20000;
+  // ---- 回合进行中（busy）----
+  // 模型在想、在流式写很长的工具参数时没有任何 hook 事件，光靠工具事件桌宠会在 LOOP_MAX_MS 后发呆。
+  // 所以按 session 记“正在忙”：UserPromptSubmit（notify busy）开始，Stop/idle/SessionEnd 结束。
+  // 不清除：permission（回合还在，批准后继续）、subagent_done（子代理结束时主回合还没完）。
+  // 中途 Esc 打断不会触发 Stop，所以 BUSY_TTL_MS 内没有任何该 session 的事件就当它结束了。
+  const BUSY_TTL_MS = 180000;
+  const BUSY_END = ['done', 'idle', 'session_end'];
+  // st: {session: 最近一次事件的时间戳}。返回新对象，不改原值；顺手清掉过期的
+  function busyStep(st, ev, now) {
+    const next = {};
+    for (const k of Object.keys(st || {})) if (now - st[k] < BUSY_TTL_MS) next[k] = st[k];
+    if (!ev || typeof ev !== 'object') return next;
+    const sid = typeof ev.session === 'string' ? ev.session : '';
+    // tool/fail 只刷新已经在忙的：Stop 之后还会有迟到的事件（后台任务、子代理、Esc 后的 PostToolUseFailure），
+    // 不能因此又忙 3 分钟。代价：桌宠在回合中途才启动，要等下一次提交 prompt 才会掏电脑
+    if (ev.kind === 'tool' || ev.kind === 'fail') { if (sid in next) next[sid] = now; }
+    else if (ev.kind === 'notify') {
+      if (ev.type === 'busy') next[sid] = now;
+      else if (BUSY_END.includes(ev.type)) delete next[sid];
+      else if ((ev.type === 'permission' || ev.type === 'subagent_done') && sid in next) next[sid] = now;
+    }
+    return next;
+  }
+  // 能不能开始演 laptop：只在站着发呆（idle、非外部接管），或外部控制的动作已经演完时。
+  // 别的情况（用户刚点了它摸了它、扑光标、落地、问候……）让它们先演完，演完会自己回到 idle
+  const busyMayStart = a => !!a && ((a.name === 'idle' && !a.ext) || (!!a.ext && !!a.done));
+  const isBusy = (st, now) => Object.keys(st || {}).some(k => now - st[k] < BUSY_TTL_MS);
   const LOOP_MAX_MS = 8000;
 
   const cut = (v, n) => (typeof v === 'string' ? Array.from(v.replace(/[\u0000-\u001f]/g, ' ').trim()).slice(0, n).join('') : '');
@@ -129,14 +157,14 @@
     switch (ev.kind) {
       case 'tool': {
         const move = TOOL_MOVE[ev.action] || 'think';
-        const target = cut(ev.target, 60);
-        return { kind: 'play', move, label: LABELED.includes(move) && target ? target : null, maxMs: LOOP_MAX_MS };
+        const target = cut(ev.target, LABELED[move] || 60);
+        return { kind: 'play', move, label: LABELED[move] && target ? target : null, maxMs: LOOP_MAX_MS };
       }
       case 'fail': return { kind: 'play', move: 'oops', label: null, maxMs: LOOP_MAX_MS };
       case 'notify': {
         if (ev.type === 'permission') return { kind: 'play', move: 'ask', label: null, forceLoop: true, maxMs: ASK_MAX_MS };
         const move = NOTIFY_MOVE[ev.type];
-        return move ? { kind: 'play', move, label: null, maxMs: LOOP_MAX_MS } : null; // session_end 不演
+        return move ? { kind: 'play', move, label: null, maxMs: LOOP_MAX_MS } : null; // session_end、busy 不直接演（busy 由 busyStep 记账，pet.js 在空档播 laptop）
       }
       case 'say': {
         const text = cut(ev.text, 80);
@@ -462,10 +490,10 @@ function pickClimbTarget(list, fx, fy, groundY, K, rand, lim, T = JUMP, endArt =
   const baseName = p => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 
   return {
-    BUBBLE_H, FALLBACK, HOLD, POOL, AI_EMOTES, PHYS, DIZZY, EYE, SLEEP, FOLLOW, STRINGS, FEED, POUNCE, SHAKE,
+    BUBBLE_H, FALLBACK, HOLD, POOL, LABELED, AI_EMOTES, PHYS, DIZZY, EYE, SLEEP, FOLLOW, STRINGS, FEED, POUNCE, SHAKE,
     feedInit, isFull, recordEat, feedCookie, inPounceZone, shouldPounce, shakeInit, shakeStep, greeting, dayKey, needGreet,
     pickLang, t, landingKind, eyeOffset, shouldSleep, nearBody, followDir, isDoubleClick, ASK_MAX_MS, LOOP_MAX_MS,
-    resolveMove, idleWait, pickNext, mapEvent, enqueue, toWindow, hitTest, pickMonitor,
+    resolveMove, idleWait, pickNext, mapEvent, enqueue, BUSY_TTL_MS, busyStep, isBusy, busyMayStart, toWindow, hitTest, pickMonitor,
     stepPhysics, releaseVelocity, bubbleLayout, baseName, cut,
     LEDGE, ledgeToLogical, ledgeBelow, ledgeTrack, ledgeWalkRange,
     JUMP, jumpDelay, jumpAllowed, simArc, planArc, pickClimbTarget, pickHopDown,

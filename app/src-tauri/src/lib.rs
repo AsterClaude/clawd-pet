@@ -131,6 +131,7 @@ fn build_tray(app: &tauri::AppHandle, shared: &Arc<Shared>) -> tauri::Result<()>
     let quiet = CheckMenuItem::with_id(app, "quiet", tx.quiet, true, cur.quiet, None::<&str>)?;
     let ledges = CheckMenuItem::with_id(app, "ledges", tx.ledges, true, cur.ledges, None::<&str>)?;
     let climb = CheckMenuItem::with_id(app, "climb", tx.climb, cur.ledges, cur.climb, None::<&str>)?;
+    let details = CheckMenuItem::with_id(app, "details", tx.details, true, cur.details, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", tx.quit, true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
@@ -144,6 +145,7 @@ fn build_tray(app: &tauri::AppHandle, shared: &Arc<Shared>) -> tauri::Result<()>
     items.push(&quiet);
     items.push(&ledges);
     items.push(&climb);
+    items.push(&details);
     items.push(&sep2);
     items.push(&quit);
     let menu = Menu::with_items(app, &items)?;
@@ -152,6 +154,7 @@ fn build_tray(app: &tauri::AppHandle, shared: &Arc<Shared>) -> tauri::Result<()>
     let quiet_c = quiet.clone();
     let ledges_c = ledges.clone();
     let climb_c = climb.clone();
+    let details_c = details.clone();
     let mut builder = TrayIconBuilder::new()
         .tooltip("Clawd Pet")
         .menu(&menu)
@@ -177,6 +180,15 @@ fn build_tray(app: &tauri::AppHandle, shared: &Arc<Shared>) -> tauri::Result<()>
                     s.clone()
                 };
                 let _ = climb_c.set_enabled(on);   // 自己跳依赖台面：台面关了就灰掉
+                snap.save();
+                let _ = app.emit("settings-changed", snap);
+            } else if id == "details" {
+                let on = details_c.is_checked().unwrap_or(true);
+                let snap = {
+                    let mut s = shared.settings.lock().unwrap();
+                    s.details = on;
+                    s.clone()
+                };
                 snap.save();
                 let _ = app.emit("settings-changed", snap);
             } else if id == "climb" {
