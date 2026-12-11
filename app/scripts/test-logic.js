@@ -197,4 +197,138 @@ t('界面文案：t() 替换参数、退回英文、缺键原样返回', () => {
   assert.strictEqual(L.t('nope', {}, 'zh'), 'nope');
 });
 
+t('新动作兜底表、HOLD、POOL、AI_EMOTES', () => {
+  const m = { idle: 1, hop: 1, pet: 1, stretch: 1, carried: 1, dance: 1 };
+  for (const [a, b] of [['pounce', 'hop'], ['shaken', 'carried'], ['full', 'pet'], ['yawn', 'stretch'], ['bubbles', 'dance'], ['juggle', 'dance']])
+    assert.strictEqual(L.resolveMove(m, a), b, a);
+  assert(L.HOLD.bubbles === 72 && L.HOLD.juggle === 72);
+  for (const n of ['bubbles', 'juggle', 'yawn']) assert(L.POOL.includes(n), n);
+  for (const n of ['juggle', 'bubbles']) assert(L.AI_EMOTES.includes(n), n);
+  assert.strictEqual(L.mapEvent({ kind: 'emote', move: 'juggle' }).move, 'juggle');
+  for (const n of ['pounce', 'shaken', 'full', 'yawn', 'bubbles', 'juggle']) assert(ART.moves[L.resolveMove(ART.moves, n)], n);
+});
+t('喂饼干：2 分钟内第 4 块撑着，之后 2 分钟内一律 full', () => {
+  let st = L.feedInit(), r;
+  for (let i = 0; i < 3; i++) { r = L.feedCookie(st, i * 10000); assert.strictEqual(r.kind, 'cookie'); st = r.state; }
+  r = L.feedCookie(st, 30000); assert.strictEqual(r.kind, 'full'); st = r.state;
+  assert(L.isFull(st, 30000 + 119999) && !L.isFull(st, 30000 + 120000));
+  assert.strictEqual(L.feedCookie(st, 60000).kind, 'full');                 // 撑着期间再喂
+  assert.strictEqual(L.feedCookie(st, 30000 + 119999).kind, 'full');
+  r = L.feedCookie(st, 30000 + 120000); assert.strictEqual(r.kind, 'cookie'); // 撑完了重新计数
+  assert.strictEqual(r.state.eats.length, 1);
+});
+t('喂饼干：滑出 2 分钟窗口的不算；自己吃的也算', () => {
+  let st = L.feedInit();
+  for (const now of [0, 50000, 100000]) st = L.feedCookie(st, now).state;
+  assert.strictEqual(L.feedCookie(st, 125000).kind, 'cookie');              // 第 1 块已滑出窗口，现在窗口里只有 3 块
+  st = L.recordEat(L.recordEat(L.recordEat(L.feedInit(), 0), 1000), 2000);  // 闲着自己吃了 3 块
+  assert.strictEqual(L.feedCookie(st, 3000).kind, 'full');
+  assert.strictEqual(L.recordEat(st, 3000).fullUntil, 0);                   // recordEat 本身不触发撑着
+});
+const pz = { K: 3, feetX: 47, oy: 13 };       // 头顶 y = 48 + 34*3 = 150；区域 y 60..150，x 47*3±60
+const trail = (x, y, from, to, step = 50) => { const a = []; for (let t = from; t <= to; t += step) a.push({ t, x, y }); return a; };
+t('扑光标：区域边界', () => {
+  assert(L.inPounceZone(141, 100, pz) && L.inPounceZone(141 + 60, 150, pz) && L.inPounceZone(141 - 60, 60, pz));
+  assert(!L.inPounceZone(141 + 61, 100, pz) && !L.inPounceZone(141, 151, pz) && !L.inPounceZone(141, 59, pz));
+});
+t('扑光标：驻留满 1.2 秒、位移 ≤3、冷却', () => {
+  const ok = trail(141, 100, 0, 1200);
+  assert(L.shouldPounce(ok, 1200, pz));
+  assert(!L.shouldPounce(trail(141, 100, 0, 1100), 1100, pz));                 // 不满 1.2 秒
+  assert(!L.shouldPounce(ok, 1200, pz, 1201));                                 // 冷却中
+  assert(L.shouldPounce(ok, 1200, pz, 1200));
+  const jitter = ok.map((p, i) => ({ ...p, x: p.x + (i % 2 ? 3 : 0) }));
+  assert(L.shouldPounce(jitter, 1200, pz));                                    // 恰好 3 不算动
+  assert(!L.shouldPounce(ok.map((p, i) => ({ ...p, y: p.y + (i === 5 ? 4 : 0) })), 1200, pz));
+  assert(!L.shouldPounce(ok.map((p, i) => ({ ...p, x: i === 3 ? 141 + 80 : p.x })), 1200, pz)); // 中途出过区域
+  assert(!L.shouldPounce(ok, 1500, pz));                                       // 采样断了（轮询失败）
+  assert(!L.shouldPounce([], 1200, pz));
+  assert(!L.shouldPounce(trail(141, 200, 0, 1200), 1200, pz));                 // 在身上不在头顶
+});
+t('摇晃：5 次反向、1.2 秒内、每段 ≥8', () => {
+  const run = (xs, dt) => { let st = L.shakeInit(xs[0]); xs.forEach((x, i) => { st = L.shakeStep(st, x, i * dt); }); return st; };
+  const zig = (amp, n) => { const a = [0]; for (let i = 1; i <= n; i++) a.push(i % 2 ? amp : 0); return a; };
+  assert(run(zig(10, 6), 150).shaken);                       // 首段建立方向，之后 5 次反向，间隔 150ms 共 0.75 秒
+  assert(!run(zig(10, 5), 150).shaken);                      // 只有 4 次
+  assert(!run(zig(10, 6), 350).shaken);                      // 太慢：5 次反向跨度 1.4 秒
+  assert(!run(zig(7, 20), 50).shaken);                       // 幅度不够（手抖）
+  assert(run(zig(8, 6), 100).shaken);                        // 恰好 8
+  const small = []; for (let i = 0; i < 60; i++) small.push(5 + (i % 2) * 3);   // 抖 3px
+  assert(!run(small, 20).shaken);
+  const drift = []; for (let i = 0; i < 40; i++) drift.push(i * 5 + (i % 2));    // 一路向右带点抖动
+  assert(!run(drift, 20).shaken);
+  assert(run(zig(10, 6), 150).shaken && L.shakeStep({ ...L.shakeInit(0), shaken: true }, 0, 0).shaken);  // 标记不会自己消失
+});
+t('问候：时段、日期', () => {
+  const g = h => L.greeting(h);
+  assert.strictEqual(g(5).key, 'greetMorning'); assert.strictEqual(g(10).key, 'greetMorning');
+  assert.strictEqual(g(11).key, 'greetAfternoon'); assert.strictEqual(g(16).key, 'greetAfternoon');
+  assert.strictEqual(g(17).key, 'greetEvening'); assert.strictEqual(g(22).key, 'greetEvening');
+  assert.strictEqual(g(23).key, 'greetLate'); assert.strictEqual(g(0).key, 'greetLate'); assert.strictEqual(g(4).key, 'greetLate');
+  assert.strictEqual(g(23).move, 'yawn'); assert.strictEqual(g(9).move, 'wave');
+  const d = new Date(2026, 0, 5, 23, 59);
+  assert.strictEqual(L.dayKey(d), '2026-01-05');
+  assert(!L.needGreet('2026-01-05', d) && L.needGreet('2026-01-04', d) && L.needGreet('', d));
+  assert(L.needGreet('2026-01-05', new Date(2026, 0, 6, 0, 1)));
+  for (const k of ['greetMorning', 'greetAfternoon', 'greetEvening', 'greetLate', 'full', 'pounceA', 'pounceB', 'menuSleep'])
+    assert(L.STRINGS.en[k] && L.STRINGS.zh[k], k);
+});
+t('台面：单向平台、地面附近排除', () => {
+  const list = [
+    { y: 300, x0: 100, x1: 500, open0: false, open1: false },
+    { y: 200, x0: 100, x1: 500, open0: false, open1: false },
+    { y: 598, x0: 0, x1: 900, open0: false, open1: false },   // 贴着地面（ground 600）
+    { y: 400, x0: 600, x1: 900, open0: false, open1: false }, // 横向不在脚下
+  ];
+  assert.strictEqual(L.ledgeBelow(list, 300, 150, 600).y, 200);       // 脚在两条之上：接住最上面那条
+  assert.strictEqual(L.ledgeBelow(list, 300, 250, 600).y, 300);       // 已经穿过 200：往下落只看 300
+  assert.strictEqual(L.ledgeBelow(list, 300, 300, 600).y, 300);       // 脚刚好踩着
+  assert.strictEqual(L.ledgeBelow(list, 300, 299, 600, 1).y, 300);
+  assert.strictEqual(L.ledgeBelow(list, 300, 302, 600), null);        // 超出容差：已经在它下面，不倒回去
+  assert.strictEqual(L.ledgeBelow(list, 300, 150, 600).y !== 598, true);
+  assert.strictEqual(L.ledgeBelow(list, 700, 100, 600).y, 400);
+  assert.strictEqual(L.ledgeBelow(list, 50, 100, 600), null);         // 水平方向没有台面
+  assert.strictEqual(L.ledgeBelow([], 1, 1, 600), null);
+  assert.strictEqual(L.ledgeBelow(null, 1, 1, 600), null);
+});
+t('台面：bottom（块的下沿）不能落脚，但站着时照样跟随', () => {
+  const list = [{ y: 300, x0: 100, x1: 500, open0: false, open1: false, bottom: true }];
+  assert.strictEqual(L.ledgeBelow(list, 300, 150, 600), null);
+  // 前面还有能落脚的就落那条；bottom 不挡路
+  const two = [{ y: 200, x0: 100, x1: 500, open0: false, open1: false, bottom: true }, { y: 300, x0: 100, x1: 500, open0: false, open1: false, bottom: false }];
+  assert.strictEqual(L.ledgeBelow(two, 300, 150, 600).y, 300);
+  // 已经站着的台面被标 bottom：照样认得，不会被判没了
+  const cur = { y: 300, x0: 100, x1: 500, open0: false, open1: false };
+  assert.strictEqual(L.ledgeTrack(list, cur, 300, 40).y, 300);
+  assert.strictEqual(L.ledgeToLogical({ y: 30, x0: 0, x1: 10, bottom: true }, 2).bottom, true);
+});
+t('台面：跟随 open 端合并、跳动上限', () => {
+  const cur = { y: 300, x0: 100, x1: 500, open0: false, open1: false };
+  // 脚下被 mask 遮住，扫出来的段只剩右半边，左端 open：并上之前的左端
+  const seen = { y: 303, x0: 340, x1: 500, open0: true, open1: false };
+  assert.deepStrictEqual(L.ledgeTrack([seen], cur, 330, 40), { ...seen, x0: 100 });
+  // 非 open 的端是真端点，不并（台面真的缩短了）
+  const shrunk = { y: 300, x0: 200, x1: 400, open0: false, open1: false };
+  assert.deepStrictEqual(L.ledgeTrack([shrunk], cur, 300, 40), shrunk);
+  assert.strictEqual(L.ledgeTrack([shrunk], cur, 150, 40), null);     // 脚已经不在范围里
+  // 右端 open：x1 取较大者
+  const r = { y: 300, x0: 100, x1: 450, open0: false, open1: true };
+  assert.strictEqual(L.ledgeTrack([r], { ...cur, x1: 520 }, 480, 40).x1, 520);
+  // 跳动上限：恰好 40 跟，41 不跟；多条取 y 最近
+  assert.strictEqual(L.ledgeTrack([{ ...cur, y: 340 }], cur, 300, 40).y, 340);
+  assert.strictEqual(L.ledgeTrack([{ ...cur, y: 341 }], cur, 300, 40), null);
+  assert.strictEqual(L.ledgeTrack([{ ...cur, y: 330 }, { ...cur, y: 295 }], cur, 300, 40).y, 295);
+  assert.strictEqual(L.ledgeTrack([], cur, 300, 40), null);
+});
+t('台面：可走范围、物理换逻辑', () => {
+  const l = { y: 300, x0: 100, x1: 500, open0: false, open1: false };
+  assert.deepStrictEqual(L.ledgeWalkRange(l, 150, 9), { min: 100 + 9 - 150, max: 500 - 9 - 150 });
+  assert.deepStrictEqual(L.ledgeWalkRange({ ...l, x0: 100, x1: 110 }, 150, 9), { min: -45, max: -45 });   // 太短：收成中点
+  assert.deepStrictEqual(L.ledgeToLogical({ y: 300, x0: 100, x1: 500, open0: true, open1: false }, 2), { y: 150, x0: 50, x1: 250, open0: true, open1: false, bottom: false });
+  // open 的一头不是真端点：不限制
+  assert.deepStrictEqual(L.ledgeWalkRange({ ...l, open0: true }, 150, 9), { min: -Infinity, max: 500 - 9 - 150 });
+  assert.deepStrictEqual(L.ledgeWalkRange({ ...l, open1: true }, 150, 9), { min: 100 + 9 - 150, max: Infinity });
+  assert(L.LEDGE.missMax === 2 && L.LEDGE.stepOff === 0.35 && L.LEDGE.minArt === 32);
+});
+
 console.log(`\n${n} 组测试通过`);

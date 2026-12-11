@@ -2,11 +2,11 @@
 
 <p align="center"><img src="docs/media/hero.gif" width="616" alt="Clawd walking, waving, hopping, getting head pats, giggling and eating a cookie"></p>
 
-A tiny pixel Clawd that lives on the bottom edge of your desktop. It wanders around, daydreams, stretches and sneezes. Poke it, pick it up, throw it across the screen, or drop a file you don't need on it and it will pull out a little hammer and smash the file into the Recycle Bin.
+A tiny pixel Clawd that lives on the bottom edge of your desktop. It wanders around, daydreams, stretches and sneezes, and if you drop it above a bar or line in another window, it perches there and walks along it. Poke it, pick it up, throw it across the screen, or drop a file you don't need on it and it will pull out a little hammer and smash the file into the Recycle Bin.
 
 <p align="center"><img src="docs/media/smash.gif" width="244" alt="Clawd smashing a file with a toy hammer"></p>
 
-With the optional Claude Code plugin it also works alongside the AI: it puts on glasses when the AI reads files, types away while code is being written, searches with a magnifying glass, and raises its hand when your approval is needed.
+With the optional Claude Code plugin it also works alongside the AI: it puts on glasses when the AI reads files, types away while code is being written, searches with a magnifying glass, raises its hand when your approval is needed, and can juggle or blow bubbles when the AI wants it to.
 
 <p align="center">
   <img src="docs/media/ai-read.gif" width="212" alt="Reading with glasses">
@@ -26,10 +26,13 @@ With the optional Claude Code plugin it also works alongside the AI: it puts on 
 | Press and hold | Giggles and wiggles |
 | Rub the cursor back and forth over it | Gets head pats, little hearts pop out |
 | Drag | Gets carried, legs kicking |
+| Shake it hard side to side while carrying it | Gets dizzy when it lands, however gently |
 | Throw | Floats down under an umbrella; throw too hard and it gets dizzy |
 | Grab it mid-air | Caught! |
+| Hold the cursor still just above its head | Pounces to catch it (at most once every 30 seconds) |
 | Move the cursor close | Its eyes follow you |
-| Leave it alone for a while | Dozes off; come close or click to startle it awake |
+| Leave it alone for a while | Yawns, then dozes off; come close or click to startle it awake |
+| Right-click it | Opens the toy box (see below) |
 | Drop files on it | Smashes them into the Recycle Bin (Recycle Bin only; click it before the hammer lands to cancel) |
 
 <p align="center">
@@ -37,7 +40,30 @@ With the optional Claude Code plugin it also works alongside the AI: it puts on 
   <img src="docs/media/dizzy.gif" width="216" alt="Dizzy after a hard landing">
 </p>
 
-The tray menu lets you change the size (2× / 3× / 4×), turn on quiet mode (no AI reactions), and quit.
+### The toy box
+
+Right-click Clawd to open a small menu of things to do with it:
+
+- **Feed a cookie.** Feed it four cookies within two minutes and it gets too full to eat for a while.
+- **Juggle** a beach ball off its head.
+- **Blow bubbles.**
+- **Dance.**
+- **Follow me** for about ten seconds.
+- **Nap time.** It yawns and falls asleep, even if the cursor is close.
+
+The toy box only opens while Clawd is on its own: not while you are carrying it, while it is in the air, or while it is smashing a file.
+
+When the app starts, Clawd says hello. Its greeting depends on the time of day, and on the first wake-up of each new day it says hello again. Late at night it asks if you are still up.
+
+The tray menu lets you change the size (2× / 3× / 4×), turn on quiet mode (no AI reactions), turn perching on ledges on or off, and quit.
+
+## Perching on ledges
+
+Clawd also treats long horizontal bars and lines in your other windows as ledges: a toolbar, the top of a text box, a divider line. Pick Clawd up and drop or throw it above one, and it lands there and walks along it. Text doesn't count, and neither does the underside of a box. If you move the window, it rides along. Now and then it walks off the end and drops down. When the ledge goes away, it falls and lands on the next ledge below, or on the bottom edge of the screen if there is none.
+
+Perching is on by default. To turn it off, uncheck **Perch on ledges** in the tray menu; Clawd then stays on the bottom edge of the screen.
+
+**Privacy.** To find ledges, the app reads a narrow strip of screen pixels around Clawd's feet, a few times a second while it is perching or falling. The strip is processed in memory and dropped right away. Nothing is saved, and nothing is sent anywhere. Turning off **Perch on ledges** stops the reading completely.
 
 ## Install
 
@@ -82,6 +108,8 @@ The code and animation frames are released into the public domain under the [Unl
 
 ## 中文简介
 
-一只住在桌面底边的 Clawd 像素小螃蟹：会自己溜达、发呆、伸懒腰；可以戳它、拎它、把它甩出去；把不要的文件拖到它身上，它会抡锤砸进回收站。装上 Claude Code 插件，它会跟着 AI 一起演：看书、敲电脑、拿放大镜找东西、举手等你批准。
+一只住在桌面底边的 Clawd 像素小螃蟹：会自己溜达、发呆、伸懒腰，把它放到别的窗口的横条或横线上方，它会站上去走一走；可以戳它、拎它、把它甩出去，右键还能打开玩具箱（喂饼干、顶球、吹泡泡、跳舞、跟我走、哄睡）；把不要的文件拖到它身上，它会抡锤砸进回收站。装上 Claude Code 插件，它会跟着 AI 一起演：看书、敲电脑、拿放大镜找东西、举手等你批准。
 
 Clawd 是 Anthropic 为 Claude Code 设计的官方吉祥物，形象归 Anthropic 所有。本项目是喜欢 Clawd 的人做的非官方同人，与 Anthropic 无关、不商用，动画全部重新手绘，不含官方素材。代码和动画帧以 Unlicense 放进公有领域，Clawd 角色本身除外。界面跟随系统语言，中文系统下显示中文。
+
+「站到横条上」（托盘菜单，默认开启）让它能站上其他窗口里的横条和横线，比如工具栏、输入框顶边、分隔线；文字和方块的底边不算。为此它会定时读取脚边一条很窄的屏幕像素，只在内存里处理，不保存、不发送；关掉它就不再读取。

@@ -21,6 +21,19 @@
       smashCancel: 'Okay, no smashing~',
       deleteFailed: 'Delete failed',
       dizzy: '@_@',
+      menuCookie: 'Feed a cookie',
+      menuJuggle: 'Juggle',
+      menuBubbles: 'Blow bubbles',
+      menuDance: 'Dance',
+      menuFollow: 'Follow me',
+      menuSleep: 'Nap time',
+      full: "Can't eat more~",
+      pounceA: 'Got it!',
+      pounceB: 'Hah!',
+      greetMorning: 'Good morning!',
+      greetAfternoon: 'Good afternoon~',
+      greetEvening: 'Good evening~',
+      greetLate: 'Still up?',
     },
     zh: {
       wake: '！',
@@ -33,6 +46,19 @@
       smashCancel: '好吧不砸了',
       deleteFailed: '删除失败',
       dizzy: '@_@',
+      menuCookie: '喂饼干',
+      menuJuggle: '顶球',
+      menuBubbles: '吹泡泡',
+      menuDance: '跳支舞',
+      menuFollow: '跟我走',
+      menuSleep: '哄睡',
+      full: '吃不下啦~',
+      pounceA: '抓到啦！',
+      pounceB: '嘿！',
+      greetMorning: '早上好！',
+      greetAfternoon: '下午好~',
+      greetEvening: '晚上好~',
+      greetLate: '这么晚还不睡？',
     },
   };
   // navigator.language 以 zh 开头（zh-CN、zh-TW…）就用中文，其他都用英文
@@ -49,6 +75,7 @@
     land: 'hop', read: 'think', write: 'think', search: 'think', web: 'think',
     smash: 'sweep', summon: 'wave', oops: 'pout',
     dizzy: 'oops', startle: 'hop', giggle: 'pet',
+    pounce: 'hop', shaken: 'carried', full: 'pet', yawn: 'stretch', bubbles: 'dance', juggle: 'dance',
   };
 
   // 沿兜底链找第一个存在的动作；链里都没有就用 idle。depth 防止表里写出环
@@ -62,10 +89,11 @@
   }
 
   // 这些动作演够帧数才收（循环动作）；idle 另算随机长短，其余演完一遍就回去
-  const HOLD = { walk: 60, sleep: 96, umbrella: 96, dance: 96 };
+  const HOLD = { walk: 60, sleep: 96, umbrella: 96, dance: 96, bubbles: 72, juggle: 72 };
   const POOL = [
     'walk', 'walk', 'walk', 'walk', 'look', 'look', 'wave', 'hop', 'cookie', 'sneeze', 'water',
     'butterfly', 'umbrella', 'dance', 'sweep', 'think', 'star', 'stretch', 'typing', 'sleep',
+    'bubbles', 'juggle', 'yawn',
   ];
   const idleWait = rand => 24 + Math.floor(rand() * 48);
   // 只从 moves 里实际存在的动作里挑（不走兜底，免得没画的动作变成一堆 idle/hop）；不连续重复
@@ -79,7 +107,8 @@
   // ---- 外部事件 → 动作 ----
   // AI 可点播的动作（和 docs/PROTOCOL.md 保持一致）
   const AI_EMOTES = ['wave', 'hop', 'dance', 'think', 'done', 'pout', 'star', 'cookie', 'sneeze',
-    'butterfly', 'umbrella', 'sweep', 'stretch', 'sleep', 'look'];
+    'butterfly', 'umbrella', 'sweep', 'stretch', 'sleep', 'look',
+    'juggle', 'bubbles'];
   const TOOL_MOVE = {
     read: 'read', write: 'write', search: 'search', web: 'web', run: 'typing',
     delete: 'smash', agent: 'summon', other: 'think',
@@ -204,6 +233,79 @@
   const shouldSleep = (now, lastActive, T = SLEEP) => now - lastActive >= T.idleMs;
   const nearBody = (dx, dy, K, T = SLEEP) => Math.hypot(dx, dy) <= T.wakePad + T.bodyHalf * K;
 
+  // ---- 喂饼干：窗口内吃满 limit 块就撑着，之后 fullMs 内一律撑着 ----
+  // state: {eats: 吃的时间戳, fullUntil}。含闲着时自己吃的那几块（recordEat）
+  const FEED = { windowMs: 120000, limit: 4, fullMs: 120000 };
+  const feedInit = () => ({ eats: [], fullUntil: 0 });
+  const isFull = (st, now) => now < st.fullUntil;
+  function recordEat(st, now, T = FEED) {
+    return { eats: st.eats.filter(x => now - x < T.windowMs).concat(now), fullUntil: st.fullUntil };
+  }
+  // 返回 {kind: 'cookie'|'full', state}。撑着期间不再记数；第 limit 块（含自己吃的）变成 full 并开始撑着
+  function feedCookie(st, now, T = FEED) {
+    if (isFull(st, now)) return { kind: 'full', state: st };
+    const next = recordEat(st, now, T);
+    if (next.eats.length >= T.limit) return { kind: 'full', state: { eats: [], fullUntil: now + T.fullMs } };
+    return { kind: 'cookie', state: next };
+  }
+
+  // ---- 扑光标：光标在头顶上方一块区域里停住不动 ----
+  // 区域（窗口逻辑坐标）：水平在脚底中心 ±halfW 美术像素，竖直从头顶（舞台 y = oy + headY）往上 up 美术像素
+  const POUNCE = { dwellMs: 1200, still: 3, halfW: 20, up: 30, headY: 21, cooldownMs: 30000, staleMs: 200 };
+  function inPounceZone(cx, cy, o, T = POUNCE) {
+    const headY = BUBBLE_H + (o.oy + T.headY) * o.K;
+    return Math.abs(cx - o.feetX * o.K) <= T.halfW * o.K && cy <= headY && cy >= headY - T.up * o.K;
+  }
+  // samples: [{t,x,y}]（光标窗口坐标，按时间升序）。要求最近 dwellMs 内都有采样覆盖、都在区域里、
+  // 横纵位移范围都 ≤ still。readyAt 是冷却结束时间。
+  function shouldPounce(samples, now, o, readyAt = 0, T = POUNCE) {
+    if (now < readyAt || !samples.length) return false;
+    const last = samples[samples.length - 1];
+    if (now - last.t > T.staleMs) return false;
+    const from = now - T.dwellMs;
+    if (samples[0].t > from) return false;           // 采样还没覆盖满一个驻留时长
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of samples) {
+      if (p.t < from - 100) continue;                 // 多留一点余量，别只看恰好在边界上的点
+      if (!inPounceZone(p.x, p.y, o, T)) return false;
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    }
+    return maxX - minX <= T.still && maxY - minY <= T.still;
+  }
+
+  // ---- 拎着摇会晕：水平方向反向 turns 次，都在 windowMs 内；每次反向前的位移要 ≥ minMove（滤手抖）----
+  const SHAKE = { turns: 5, windowMs: 1200, minMove: 8 };
+  const shakeInit = x => ({ dir: 0, from: x, ref: x, turns: [], shaken: false });
+  // 喂一个横坐标样本，返回新状态。反向 = 与当前方向相反的位移从极值点起 ≥ minMove；
+  // 方向本身也要先走满 minMove 才算建立，所以每次反向前的这一段位移必然 ≥ minMove
+  function shakeStep(st, x, t, T = SHAKE) {
+    let { dir, from, ref, turns, shaken } = st;
+    if (dir === 0) {
+      if (Math.abs(x - from) >= T.minMove) { dir = Math.sign(x - from); ref = x; }
+    } else if ((x - ref) * dir > 0) {
+      ref = x;
+    } else if (Math.abs(x - ref) >= T.minMove) {
+      turns = turns.filter(u => t - u <= T.windowMs).concat(t);
+      from = ref; dir = -dir; ref = x;
+      if (turns.length >= T.turns) shaken = true;
+    }
+    return { dir, from, ref, turns, shaken };
+  }
+
+  // ---- 问候 ----
+  // 5–11 早上，11–17 下午，17–23 晚上，其余深夜（深夜那句配 yawn，其余 wave）
+  function greeting(hour) {
+    const h = ((Math.floor(hour) % 24) + 24) % 24;
+    if (h >= 5 && h < 11) return { key: 'greetMorning', move: 'wave' };
+    if (h >= 11 && h < 17) return { key: 'greetAfternoon', move: 'wave' };
+    if (h >= 17 && h < 23) return { key: 'greetEvening', move: 'wave' };
+    return { key: 'greetLate', move: 'yawn' };
+  }
+  // 本地自然日 YYYY-MM-DD；上次问候的日期和今天不同（含从没问候过）才再问候
+  const dayKey = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const needGreet = (lastDay, now) => lastDay !== dayKey(now);
+
   // 跟随：dx 是目标 x 减身体 x。走着时进 stop 内停；停着时出 resume 外才重新追（防抖）。返回 -1/0/1
   const FOLLOW = { doubleMs: 350, durMs: 10000, stop: 20, resume: 28, speed: 1.5 };
   function followDir(dx, moving, T = FOLLOW) {
@@ -231,12 +333,60 @@
     return { left, tail };
   }
 
+  // ---- 台面：屏幕上够长的横向反差边（窗口上沿、网页横线……），Clawd 可以站上去 ----
+  // *Art 的单位是美术像素（×K 得逻辑像素）；ride 是逻辑像素；Ms 是毫秒。
+  // minArt 最短台面；ctxArt 往上多读的上下文（只用来判断块的上下沿和上方留空，落下扫描和站着扫描传同一个值才不会各说各话）；clearArt 上下紧挨着的边（这么多美术像素以内）算同一个块，只站最上面那条；maskArt 脚中心左右各这么宽算 Clawd 自己的身子（扫描时当“看不见”）；
+  // sideArt 空中扫描带的半宽；ride 站着时台面上下跳动超过这个就不认是同一条；
+  // missMax 站着连续扫不到几次才掉；endArt 脚中心离台面端点至少多远；stepOff 走到台面尽头时踩空的概率
+  const LEDGE = { minArt: 32, clearArt: 4, ctxArt: 60, maskArt: 10, sideArt: 90, ride: 40, standMs: 300, sleepMs: 1000, fallMs: 150, missMax: 2, endArt: 3, stepOff: 0.35 };
+
+  // 扫描结果是物理像素，换成逻辑像素（除以缩放 s）
+  const ledgeToLogical = (l, s) => ({ y: l.y / s, x0: l.x0 / s, x1: l.x1 / s, open0: !!l.open0, open1: !!l.open1, bottom: !!l.bottom });
+
+  // 脚下（含脚刚好踩着的那条）第一条能接住的台面。bottom（块的下沿）不能落脚；站着时的 ledgeTrack 不看这个标记，
+  // 免得落下扫描和站着扫描对朝向意见不一时来回掉。单向平台：只看脚底 fy 以下，往上飞时穿过去不受影响；
+  // 贴着地面（groundY - 2 之内）的不要，那是底边本身。tol 容许脚比台面深一点点（物理取整）
+  function ledgeBelow(list, fx, fy, groundY, tol = 1) {
+    let best = null;
+    for (const l of list || []) {
+      if (l.bottom || l.y < fy - tol || l.y >= groundY - 2 || fx < l.x0 || fx > l.x1) continue;
+      if (!best || l.y < best.y) best = l;
+    }
+    return best;
+  }
+
+  // 站着时确认台面还在：在 cur 上下 ride 内、且脚的 x 落在范围里的段，取 y 最近的。
+  // Clawd 自己的腿被 mask 遮住，open 的那一头可能藏在脚下，所以和之前知道的范围取并集。
+  function ledgeTrack(list, cur, fx, ride) {
+    let best = null;
+    for (const l of list || []) {
+      if (Math.abs(l.y - cur.y) > ride) continue;
+      const m = { ...l };
+      if (l.open0) m.x0 = Math.min(l.x0, cur.x0);
+      if (l.open1) m.x1 = Math.max(l.x1, cur.x1);
+      if (fx < m.x0 || fx > m.x1) continue;
+      if (!best || Math.abs(m.y - cur.y) < Math.abs(best.y - cur.y)) best = m;
+    }
+    return best;
+  }
+
+  // 站在台面上时窗口 pos.x 的可走范围：脚中心离两端至少 endPx。台面比 2*endPx 还短就收成中点
+  // open 的那一头（台面延伸到扫描带或看不见的区域之外）不是真端点：不限制，也就不会在那里转身或踩空，
+  // 往前走的时候下一次扫描会把范围撑开
+  function ledgeWalkRange(ledge, feetOff, endPx) {
+    const lo = ledge.open0 ? -Infinity : ledge.x0 + endPx, hi = ledge.open1 ? Infinity : ledge.x1 - endPx;
+    if (lo > hi) { const c = (ledge.x0 + ledge.x1) / 2 - feetOff; return { min: c, max: c }; }
+    return { min: lo - feetOff, max: hi - feetOff };
+  }
+
   const baseName = p => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 
   return {
-    BUBBLE_H, FALLBACK, HOLD, POOL, AI_EMOTES, PHYS, DIZZY, EYE, SLEEP, FOLLOW, STRINGS,
+    BUBBLE_H, FALLBACK, HOLD, POOL, AI_EMOTES, PHYS, DIZZY, EYE, SLEEP, FOLLOW, STRINGS, FEED, POUNCE, SHAKE,
+    feedInit, isFull, recordEat, feedCookie, inPounceZone, shouldPounce, shakeInit, shakeStep, greeting, dayKey, needGreet,
     pickLang, t, landingKind, eyeOffset, shouldSleep, nearBody, followDir, isDoubleClick, ASK_MAX_MS, LOOP_MAX_MS,
     resolveMove, idleWait, pickNext, mapEvent, enqueue, toWindow, hitTest, pickMonitor,
     stepPhysics, releaseVelocity, bubbleLayout, baseName, cut,
+    LEDGE, ledgeToLogical, ledgeBelow, ledgeTrack, ledgeWalkRange,
   };
 });

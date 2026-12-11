@@ -39,8 +39,24 @@
   let acc = 0, lastT = performance.now();
   let sleeping = false;      // 睡着了（anim 是 sleep）。act() 切到别的动作就会清掉，不会卡在睡着态
   let follow = null;         // 跟随光标：{t0, moving}
+  // 台面（见 logic.js 的 LEDGE）：屏幕上够长的横向反差边，站得上去。坐标都是逻辑像素
+  let ledge = null;          // 当前站着的台面 {y,x0,x1,open0,open1}；null = 站在显示器底边
+  let below = [];            // 空中/拖拽时扫到的脚下候选
+  let ledgeOn = true;        // 托盘开关
+  let scanBusy = false;      // 一次只放一个扫描在途
+  let lastScan = 0, scanPause = 0, scanGen = 0, scanMiss = 0, scanErrLogged = false;
   let lastActive = performance.now();  // 最近一次用户交互
   const flight = { wall: 0 };          // 本次飞行撞侧边的最大水平速度
+  let yawning = false;       // 正在打哈欠准备睡：播完入睡，被打断就取消（act() 切到别的动作会清掉）
+  let sleepHold = false;     // 玩具箱“哄睡”后：光标离开过身边之前，不因靠近而取消哈欠/惊醒
+  let feed = L.feedInit();   // 吃饼干的记录（含自己吃的），用来判断撑着没有
+  let cursorTrail = [];      // 光标最近的采样（窗口坐标），扑光标判定用；不满足扑的前提时清空
+  let pounceReadyAt = 0;     // 扑光标冷却结束时间
+  let shake = null, shaken = false;    // 拖拽中的摇晃检测状态 / 已摇晕标记（落地必晕）
+  let pendingGreet = 0;      // 想问候的时间戳（0 = 没有）；等空闲再说，8 秒内没等到就算了
+  const GREET_KEY = 'clawd.lastGreetDay';
+  let lastGreetDay = '';
+  try { lastGreetDay = localStorage.getItem(GREET_KEY) || ''; } catch (e) { /* 取不到就当没问候过 */ }
   const touch = () => { lastActive = performance.now(); };
 
   // ---------- 尺寸与位置 ----------
@@ -50,6 +66,19 @@
   const minX = () => M.wa.x - EDGE * K;
   const maxX = () => M.wa.x + M.wa.w - winW() + EDGE * K;
   const clampX = x => Math.max(minX(), Math.min(maxX(), x));
+  // 站着时的窗口 top：站台面时窗口底边（=脚底）贴着台面
+  const floorTop = () => (ledge ? ledge.y - winH() : groundTop());
+  // 站着时 pos.x 的可走范围：显示器范围与台面范围（离端点留一点）的交集
+  function walkRange() {
+    let lo = minX(), hi = maxX();
+    if (ledge) {
+      const r = L.ledgeWalkRange(ledge, FEET_X * K, L.LEDGE.endArt * K);
+      lo = Math.max(lo, r.min); hi = Math.min(hi, r.max);
+      if (lo > hi) lo = hi = Math.max(minX(), Math.min(maxX(), r.min));
+    }
+    return { lo, hi };
+  }
+  const clampWalk = x => { const r = walkRange(); return Math.max(r.lo, Math.min(r.hi, x)); };
 
   function makeM(mon) {
     const s = mon.scaleFactor || 1;
@@ -77,6 +106,7 @@
     if (sameM(M, next)) return false;
     const prev = M;
     M = next;
+    ledge = null; resetScan();   // 换了显示器坐标系就变了：旧台面作废，下一帧立刻重扫
     if (prev && prev.s !== next.s) {
       const r = prev.s / next.s;
       pos.x *= r; pos.top *= r;
@@ -99,8 +129,8 @@
     ctx.imageSmoothingEnabled = false;
     await win.setSize(new LogicalSize(winW(), winH())).catch(() => {});
     if (M) {
-      pos.x = clampX(pos.x);
-      if (mode === 'normal' || mode === 'smash') pos.top = groundTop(); // 拖拽、松手结算、空中时别把它硬按回地面
+      pos.x = clampWalk(pos.x);
+      if (mode === 'normal' || mode === 'smash') pos.top = floorTop(); // 拖拽、松手结算、空中时别把它硬按回地面
       lastPhys = { x: NaN, y: NaN }; place();
     }
     lastDrawKey = '';
@@ -114,6 +144,7 @@
   // opts.ext：由外部控制何时结束（AI、拖拽、下落）；opts.forceLoop；opts.label：文件名小标签
   function act(name, opts = {}) {
     if (name !== 'sleep') sleeping = false;
+    if (name !== 'yawn') yawning = false;
     anim = {
       name, mv: L.resolveMove(ART.moves, name), i: 0,
       wait: name === 'idle' ? L.idleWait(Math.random) : L.HOLD[name] || 0,
@@ -136,20 +167,113 @@
     const timed = anim.name === 'idle' || L.HOLD[anim.name];
     const over = timed ? --anim.wait <= 0 : wrapped;
     if (!over) return;
+    if (anim.name === 'pounce') say(tr(Math.random() < 0.5 ? 'pounceA' : 'pounceB'), 1800);  // 扑完：抓到啦
     if (anim.name !== 'idle') { act('idle'); return; }
     if (dragHover) { act('look'); return; }
     const pick = L.pickNext(lastPick, Math.random, ART.moves);
     lastPick = pick;
     if (Math.random() < 0.5) dir = -dir;
-    act(pick);
+    // 闲着自己吃只记数、不会把自己吃撑（撑着是“被你喂多了”）；撑着的时候干脆不自己找饼干
+    if (pick === 'cookie') {
+      const now = performance.now();
+      if (L.isFull(feed, now)) act('stretch');
+      else { feed = L.recordEat(feed, now); act('cookie'); }
+    } else act(pick);
   }
 
   // walk：1 美术像素/帧（12fps），在 rAF 里按真实时间连续移动，比逐帧跳更顺
   function walkStep(dt) {
     if (anim.name !== 'walk' || mode !== 'normal') return;
     pos.x += dir * (follow ? L.FOLLOW.speed : 1) * K * fps * dt;
-    if (follow) { pos.x = clampX(pos.x); return; }   // 跟随不反弹，followTick 会在边上停下
-    if (pos.x < minX() || pos.x > maxX()) { dir = -dir; pos.x = clampX(pos.x); }
+    const { lo, hi } = walkRange();
+    if (follow) { pos.x = Math.max(lo, Math.min(hi, pos.x)); return; }   // 跟随不反弹也不踩空，followTick 会在边上停下
+    if (pos.x < lo || pos.x > hi) {
+      // 越界是台面端点（不是显示器边）才可能踩空；显示器边照旧转身
+      const atLedgeEnd = !!ledge && (pos.x < lo ? lo > minX() : hi < maxX());
+      pos.x = Math.max(lo, Math.min(hi, pos.x));
+      if (atLedgeEnd && !press && Math.random() < L.LEDGE.stepOff) { stepOffLedge(); return; }
+      dir = -dir;
+    }
+  }
+
+  // ---------- 台面：脱离与扫描 ----------
+  function resetScan() { below = []; lastScan = 0; scanGen++; scanMiss = 0; }
+  // 踩空 / 台面消失的统一入口：从台面掉进空中。h 不用给：airFrame 每帧按脚下重新算离落点多高
+  function leaveLedge(vx, vh) {
+    ledge = null; resetScan();
+    mode = 'air'; flight.wall = 0;
+    air = { x: pos.x, h: 0, vx, vh, floaty: false };
+    cancelAi(); endFollow(false);
+    act('startle', { ext: true, forceLoop: true });
+    refreshIgnore();
+  }
+  // 往外踩出去：脚中心要落到台面范围之外，否则落下去又被同一条台面接住
+  function stepOffLedge() {
+    const edge = dir > 0 ? ledge.x1 : ledge.x0;
+    pos.x = clampX(edge + dir * 2 * K - FEET_X * K);
+    leaveLedge(dir * 80, 140);
+  }
+  // 扫描结果回来：缩放变了、状态对不上（已落地、已被拖走、换了台面……）就丢掉
+  function onScan(tok, raw) {
+    if (tok.gen !== scanGen || !M || M.s !== tok.s || !ledgeOn) return;
+    const list = raw.map(l => L.ledgeToLogical(l, tok.s));
+    if (tok.kind === 'fall') {
+      if (mode === 'drag' || mode === 'air') below = list;
+      return;
+    }
+    if (ledge !== tok.ledge || (mode !== 'normal' && mode !== 'smash')) return;
+    const found = L.ledgeTrack(list, ledge, pos.x + FEET_X * K, L.LEDGE.ride);
+    if (found) {
+      scanMiss = 0;
+      const moved = found.y !== ledge.y;
+      ledge = found;
+      if (moved) pos.top = floorTop();   // 台面上下动了（拖窗口）：搭便车
+      return;
+    }
+    // 砸文件期间只跟随不掉；被按住时也不掉（松手后下一次扫描再判）
+    if (++scanMiss >= L.LEDGE.missMax && mode === 'normal' && !press) leaveLedge(0, 0);
+  }
+  function scanTick(t) {
+    if (!ledgeOn) {
+      // 开关关了：smash 或按住时先留着，回到 normal 且松手后再掉下去，不瞬移
+      if (ledge && mode === 'normal' && !press) leaveLedge(0, 0);
+      return;
+    }
+    if (scanBusy || !M || t < scanPause || document.hidden) return;
+    const kind = (mode === 'drag' || mode === 'air') ? 'fall' : ((mode === 'normal' || mode === 'smash') && ledge ? 'stand' : null);
+    const every = kind === 'fall' ? L.LEDGE.fallMs : sleeping ? L.LEDGE.sleepMs : L.LEDGE.standMs;
+    if (!kind || t - lastScan < every) return;
+    const s = M.s, fx = pos.x + FEET_X * K, fy = pos.top + winH();
+    // 紧挨着的边是同一个块，只站最上面那条；块的下沿不能站、字不算（靠表面不均匀和上方留空）。
+    // 这些都要看扫描带上方的像素，所以 Rust 端会再往上读 ctx 行（只用来判断，不返回那一段的台面）；
+    // 落下和站着扫描传同一个 ctx，两边才对同一条边得出同样的结论，不会掉下去又被接住来回循环
+    const clear = Math.round(L.LEDGE.clearArt * K * s);
+    // 横向：脚中心左右各 sideArt；竖向：落下时从脚底上方 3 行到底边，站着时台面上下 ride（再多留 2）
+    let y0, y1;
+    if (kind === 'fall') { y0 = fy - 3 / s; y1 = M.wa.y + M.wa.h; }
+    else { y0 = ledge.y - L.LEDGE.ride - 2; y1 = ledge.y + L.LEDGE.ride + 2; }
+    const half = L.LEDGE.sideArt * K;
+    const x0 = Math.max(fx - half, M.wa.x), x1 = Math.min(fx + half, M.wa.x + M.wa.w);
+    y0 = Math.max(y0, M.wa.y); y1 = Math.min(y1, M.wa.y + M.wa.h);
+    const px = Math.round(x0 * s), py = Math.round(y0 * s);
+    const w = Math.round(x1 * s) - px, h = Math.round(y1 * s) - py;
+    lastScan = t;
+    if (w <= 0 || h < 3) return;
+    const ctx = Math.max(0, Math.min(Math.round(L.LEDGE.ctxArt * K * s), py - Math.round(M.wa.y * s)));   // 不读到工作区上沿以外
+    const mw = L.LEDGE.maskArt * K;
+    const mask = [Math.round((fx - mw) * s), Math.round(pos.top * s), Math.round(2 * mw * s), Math.round(winH() * s)];
+    const tok = { kind, gen: scanGen, s, ledge };
+    scanBusy = true;
+    // 站着时脚下被 mask 挡掉中间一截，窄台面可见部分不到 minArt；minLen 减半，否则会被误判成扫不到、掉下去又被接住，来回循环
+    const minLen = Math.round(L.LEDGE.minArt * K * s / (kind === 'stand' ? 2 : 1));
+    invoke('scan_ledges', { x: px, y: py, w, h, minLen, clear, ctx, mask })
+      .then(raw => onScan(tok, raw))
+      .catch(e => {
+        // 出错不算“台面没了”；放慢重试，免得每帧刷日志
+        if (!scanErrLogged) { scanErrLogged = true; console.error('台面扫描失败', e); }
+        scanPause = performance.now() + 5000;
+      })
+      .finally(() => { scanBusy = false; });
   }
 
   // ---------- 绘制 ----------
@@ -240,6 +364,9 @@
     try {
       const p = await cursorPosition();
       cursor = { x: (p.x - lastPhys.x) / M.s, y: (p.y - lastPhys.y) / M.s };
+      const now = performance.now();
+      cursorTrail.push({ t: now, x: cursor.x, y: cursor.y });
+      while (cursorTrail.length > 1 && now - cursorTrail[1].t > L.POUNCE.dwellMs + 100) cursorTrail.shift();
       refreshIgnore();
     } catch (e) { /* 窗口刚创建时可能取不到 */ }
   }
@@ -256,8 +383,32 @@
   // 醒来：先播一次 startle（act 会清掉 sleeping）。没在睡返回 false
   function wake() {
     if (!sleeping) return false;
+    sleepHold = false;
     act('startle'); say(tr('wake'), 1500); touch();
+    if (L.needGreet(lastGreetDay, new Date())) pendingGreet = performance.now();   // 睡过了午夜：醒来再问候一次
     return true;
+  }
+  // 你喂的饼干（玩具箱）：2 分钟内吃到第 4 块就撑着（闲着自己吃的也算数），之后 2 分钟内一律 full
+  function eatCookie() {
+    const r = L.feedCookie(feed, performance.now());
+    feed = r.state;
+    if (r.kind === 'full') { act('full'); say(tr('full'), 2000); } else act('cookie');
+  }
+  // 睡前先打哈欠：播完才入睡（behaviorTick 里接）。force 是玩具箱“哄睡”，光标就在身边也照睡
+  function startYawn(force) {
+    act('yawn', { ext: true });
+    yawning = true;
+    sleepHold = !!force;
+  }
+  function cancelYawn() { yawning = false; sleepHold = false; touch(); act('idle'); }
+  function greetNow() {
+    pendingGreet = 0;
+    const d = new Date(), g = L.greeting(d.getHours());
+    lastGreetDay = L.dayKey(d);
+    try { localStorage.setItem(GREET_KEY, lastGreetDay); } catch (e) { /* 存不了就下次再问候 */ }
+    touch();
+    act(g.move);
+    say(tr(g.key), 3000);
   }
   function startGiggle() {
     press.giggling = true;
@@ -282,7 +433,7 @@
     if (mode !== 'normal') { follow = null; return; }  // 拖走、进空中、砸文件：不收尾
     if (now - follow.t0 >= L.FOLLOW.durMs) { endFollow(true); return; }
     // 目标限制在 minX/maxX 内，光标跑到屏幕外时走到头就当到了，不会原地踏步
-    const dx = clampX(pos.x + cursor.x - FEET_X * K) - pos.x;
+    const dx = clampWalk(pos.x + cursor.x - FEET_X * K) - pos.x;
     const d = L.followDir(dx, follow.moving);
     follow.moving = d !== 0;
     if (d) dir = d;
@@ -296,14 +447,30 @@
     if (press || mode !== 'normal' || follow || dragHover) touch();
     if (press && !press.dragging && !press.giggling && !press.woke && press.mode === 'normal'
       && mode === 'normal' && now - press.t0 >= 500) startGiggle();
-    if (mode !== 'normal') return;
+    if (mode !== 'normal') { cursorTrail.length = 0; return; }
+    const near = L.nearBody(cursor.x - FEET_X * K, cursor.y - bodyCy(), K);
+    if (sleepHold && !near) sleepHold = false;          // 哄睡后光标走开过，之后恢复“靠近就惊醒”
     if (sleeping) {
-      if (L.nearBody(cursor.x - FEET_X * K, cursor.y - bodyCy(), K)) wake();
+      if (near && !sleepHold) wake();
+    } else if (yawning) {
+      // 哈欠期间被打断：光标靠近、按下、AI、拖文件、跟随 → 取消入睡（还没睡着，不演 startle）
+      if (press || follow || dragHover || aiCur || aiQueue.length || (near && !sleepHold)) cancelYawn();
+      else if (anim.done) { act('sleep', { ext: true, forceLoop: true }); sleeping = true; }
     } else if (!follow && !press && !dragHover && !aiCur && !aiQueue.length && anim.name !== 'startle'
-      && L.shouldSleep(now, lastActive)
-      && !L.nearBody(cursor.x - FEET_X * K, cursor.y - bodyCy(), K)) {   // 光标就停在身边：入睡立刻会被叫醒，干脆不睡
-      act('sleep', { ext: true, forceLoop: true });
-      sleeping = true;
+      && L.shouldSleep(now, lastActive) && !near) {      // 光标就停在身边：入睡立刻会被叫醒，干脆不睡
+      startYawn(false);
+    }
+    const idleFree = anim.name === 'idle' && !sleeping && !yawning && !follow && !aiCur && !aiQueue.length && !press && !dragHover;
+    if (pendingGreet) {
+      if (now - pendingGreet > 8000) pendingGreet = 0;
+      else if (idleFree) { greetNow(); return; }
+    }
+    // 扑光标：只在空闲站着时统计光标驻留，一旦不满足前提就清空重新计时
+    if (!idleFree) { cursorTrail.length = 0; return; }
+    if (L.shouldPounce(cursorTrail, now, { K, feetX: FEET_X, oy: stage.oy }, pounceReadyAt)) {
+      pounceReadyAt = now + L.POUNCE.cooldownMs;
+      cursorTrail.length = 0;
+      touch(); act('pounce');
     }
   }
 
@@ -359,13 +526,54 @@
   window.addEventListener('blur', abortPress);
   document.addEventListener('lostpointercapture', abortPress);
 
+  // ---------- 右键玩具箱 ----------
+  // 原生菜单（Tauri menu API，权限见 capabilities/default.json）。菜单是弹出后才点的，执行时要再判一次状态
+  function toy(fn) {
+    if (mode !== 'normal' || press || dragHover) return;
+    cancelAi(); endFollow(false); touch();      // 和 userReact 一样的语义
+    fn();
+  }
+  const TOYS = [
+    ['menuCookie', () => toy(eatCookie)],
+    ['menuJuggle', () => toy(() => act('juggle'))],
+    ['menuBubbles', () => toy(() => act('bubbles'))],
+    ['menuDance', () => toy(() => act('dance'))],
+    ['menuFollow', () => toy(startFollow)],
+    ['menuSleep', () => toy(() => { if (!sleeping) startYawn(true); })],
+  ];
+  let menuP = null, menuAt = 0;
+  function buildToyMenu() {
+    const { Menu, MenuItem } = T.menu;
+    return Promise.all(TOYS.map(([key, action]) => MenuItem.new({ id: key, text: tr(key), action })))
+      .then(items => Menu.new({ items }));
+  }
+  async function openToyBox() {
+    const now = performance.now();
+    if (menuAt && now - menuAt < 30000) return;      // 已经开着：别叠第二个（30 秒兜底，防 popup 没返回）
+    menuAt = now; touch();
+    try {
+      if (!menuP) menuP = buildToyMenu();
+      await (await menuP).popup();
+    } catch (e) { menuP = null; console.error('玩具箱菜单失败', e); }
+    finally { menuAt = 0; }
+  }
+  // 整页都不要 WebView 自带的右键菜单；只有点在桌宠身上、且不在砸文件/拖拽/空中时才弹玩具箱
+  document.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    if (mode !== 'normal' || press || dragHover || smashCharging) return;
+    if (!hitAt(e.clientX, e.clientY)) return;
+    openToyBox();
+  });
+
   function startDrag() {
     press.dragging = true; press.giggling = false;
+    shake = null; shaken = false;                       // 新的一次拎起（含空中接住）：旧的摇晕标记作废
     grab = press.grab;
     endFollow(false); touch(); flight.wall = 0;
     if (mode === 'smash') cancelSmash(false);
     cancelAi();
     mode = 'drag'; samples = []; dragCursor = null; air = null;
+    ledge = null; resetScan();                          // 拎起来就离开台面；拖着时开始扫脚下
     act('carried', { ext: true, forceLoop: true });
     refreshIgnore();
   }
@@ -375,6 +583,10 @@
     pos.x = dragCursor.x / M.s - grab.x;
     pos.top = dragCursor.y / M.s - grab.y;
     const t = performance.now();
+    if (!shaken) {                                      // 左右猛摇：换成 shaken 动画，落地必晕
+      shake = shake ? L.shakeStep(shake, pos.x, t) : L.shakeInit(pos.x);
+      if (shake.shaken) { shaken = true; act('shaken', { ext: true, forceLoop: true }); }
+    }
     if (!samples.length || t - samples[samples.length - 1].t > 8) samples.push({ t, x: pos.x, y: pos.top });
     if (samples.length > 40) samples.shift();
   }
@@ -400,8 +612,9 @@
         }
       }
       pos.x = clampX(pos.x);
-      const h = Math.max(0, groundTop() - pos.top);
-      if (h <= 2) { land(); return; }
+      const tgt = ledgeOn ? L.ledgeBelow(below, pos.x + FEET_X * K, pos.top + winH(), M.wa.y + M.wa.h) : null;
+      const h = Math.max(0, (tgt ? tgt.y - winH() : groundTop()) - pos.top);
+      if (h <= 2) { land('land', tgt); return; }
       mode = 'air'; flight.wall = 0;
       air = { x: pos.x, h, vx, vh: -vy, floaty: false };
       refreshIgnore();
@@ -422,31 +635,42 @@
       await refreshMonitors();
       if (mode === 'drag' || mode === 'settle') return; // await 期间开始拖了，交给 endDrag
       // 按窗口中心的物理位置找所在显示器；原来那块没了就会落到最近的一块
+      const perched = mode === 'normal' && !!ledge && !press;   // useMonitorAt 会清掉 ledge，先记下
       if (!useMonitorAt((pos.x + winW() / 2) * M.s, (pos.top + winH() / 2) * M.s)) return;
       await win.setSize(new LogicalSize(winW(), winH())).catch(() => {});
       if (mode === 'drag' || mode === 'settle') return;
       pos.x = clampX(pos.x);
       if (mode === 'air') { if (air) air.x = pos.x; }
-      else pos.top = groundTop();
+      else if (perched && mode === 'normal' && !press) leaveLedge(0, 0);   // 台面所在的屏幕信息变了：正常掉下去，不瞬移贴地
+      else pos.top = floorTop();
       lastPhys = { x: NaN, y: NaN };
       place();
     } catch (e) { console.error('syncMonitors 失败', e); }
     finally { syncing = false; }
   }
-  function land(kind = 'land') {
+  function land(kind = 'land', tgt = null) {
+    if (shaken) kind = 'dizzy';                          // 摇晕过的不管冲击大小都晕
+    shaken = false; shake = null;
     mode = 'normal'; air = null;
-    pos.top = groundTop();
+    resetScan();
+    ledge = ledgeOn && tgt ? { ...tgt } : null;
+    pos.x = clampWalk(pos.x);
+    pos.top = floorTop();
     act(kind);
     if (kind === 'dizzy') say(tr('dizzy'), 1800);
     refreshIgnore();
   }
   function airFrame(dt) {
-    const r = L.stepPhysics(air, dt, { minX: minX(), maxX: maxX(), maxH: groundTop() - M.wa.y + 0 });
+    // 每帧按脚现在的位置重选落点：脚下第一条台面，没有就是底边。h 是脚到落点的高度，所以先按落点重算
+    const tgt = ledgeOn ? L.ledgeBelow(below, pos.x + FEET_X * K, pos.top + winH(), M.wa.y + M.wa.h) : null;
+    const ft = tgt ? tgt.y - winH() : groundTop();
+    air.h = Math.max(0, ft - pos.top);
+    const r = L.stepPhysics(air, dt, { minX: minX(), maxX: maxX(), maxH: Math.max(0, ft - M.wa.y) });
     const wasFloaty = air.floaty;
     air = { x: r.x, h: r.h, vx: r.vx, vh: r.vh, floaty: r.floaty };
-    pos.x = r.x; pos.top = groundTop() - r.h;
+    pos.x = r.x; pos.top = ft - r.h;
     flight.wall = Math.max(flight.wall, r.hitVx);
-    if (r.landed) { land(L.landingKind(r.impactVh, flight.wall)); return; }
+    if (r.landed) { land(L.landingKind(r.impactVh, flight.wall), tgt); return; }
     if (air.floaty && !wasFloaty) act('fall', { ext: true, forceLoop: true });
   }
 
@@ -456,6 +680,7 @@
   function cancelAi() { aiCur = null; }
   function startAi(item) {
     aiCur = { item, t0: performance.now() };
+    if (item.move === 'cookie') feed = L.recordEat(feed, aiCur.t0);   // AI 喂的也算一块，但不会因此撑着
     act(item.move, { ext: true, forceLoop: !!item.forceLoop, label: item.label });
   }
   function aiTick(now) {
@@ -594,6 +819,7 @@
       else if (mode === 'air') airFrame(dt);
       else walkStep(dt);
       behaviorTick();
+      scanTick(t);
       aiTick(t);
       if (bubble.text && !bubble.sticky && t > bubble.until) clearBubble();
       draw();
@@ -605,6 +831,7 @@
   // ---------- 启动 ----------
   async function init() {
     const cfg = await invoke('get_settings');
+    ledgeOn = cfg.ledges !== false;
     await refreshMonitors();
     let outer = { x: 0, y: 0 };
     try { outer = await win.outerPosition(); } catch (e) { /* 用 0,0 */ }
@@ -615,7 +842,7 @@
     act('idle');
     await applyScale(cfg.scale);
     pos.x = minX() + Math.random() * (maxX() - minX());
-    pos.top = groundTop();
+    pos.top = floorTop();
     lastPhys = { x: NaN, y: NaN };
     place();
     draw();
@@ -625,15 +852,47 @@
     T.event.listen('settings-changed', async e => {
       if (e.payload.quiet) { aiQueue = []; if (aiCur && mode === 'normal') { cancelAi(); act('idle'); } }
       if (e.payload.scale !== K) await applyScale(e.payload.scale);
+      ledgeOn = e.payload.ledges !== false;
+      if (!ledgeOn) below = [];   // 站着的台面由 scanTick 在合适的时候让它掉下去
     });
+    // 文件拖到哪了：拖到身上就转头看，离开身上就不看
+    const dragAt = over => {
+      lastOver = over;
+      if (over && mode === 'normal' && !dragHover) { dragHover = true; endFollow(false); cancelAi(); touch(); act('look'); }
+      else if (!over) dragHover = false;
+    };
+    // Windows（WebView2）：Tauri 的拖放事件收不到（原因见 src-tauri/src/webdrop.rs），
+    // 改用网页自己的 HTML5 拖放；松手时把 File 对象交给 Rust，Rust 读出真实路径、记进白名单，
+    // 再发 files-dropped 回来。不在身上松手、或正忙时不接（dropEffect none，系统显示禁止标记）。
+    const wv = window.chrome && window.chrome.webview;
+    if (wv && wv.postMessageWithAdditionalObjects) {
+      const hasFiles = e => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+      const hover = e => {
+        e.preventDefault();           // 一律拦下：否则拖进来的文件或链接会让 WebView 直接打开它
+        const ok = hasFiles(e) && hitAt(e.clientX, e.clientY) && mode === 'normal';
+        if (e.dataTransfer) e.dataTransfer.dropEffect = ok ? 'copy' : 'none';   // copy：免得资源管理器当成“移动”
+        if (hasFiles(e)) dragAt(!!hitAt(e.clientX, e.clientY));
+      };
+      document.addEventListener('dragenter', hover);
+      document.addEventListener('dragover', hover);
+      // 只在真离开窗口时算离开：Chromium 在元素之间移动时 relatedTarget 也常是 null，按它判会反复触发转头
+      document.addEventListener('dragleave', e => {
+        if (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight) dragAt(false);
+      });
+      document.addEventListener('drop', e => {
+        e.preventDefault();
+        const files = e.dataTransfer && e.dataTransfer.files;
+        const over = hitAt(e.clientX, e.clientY);
+        dragHover = false; lastOver = false;
+        if (!over || mode !== 'normal' || !files || !files.length) return;
+        wv.postMessageWithAdditionalObjects('clawd-drop', files);   // 正文与 webdrop.rs 的 MARK 一致
+      });
+      T.event.listen('files-dropped', e => onDrop(e.payload, true));
+    }
     T.webview.getCurrentWebview().onDragDropEvent(e => {
       const p = e.payload;
-      if (p.type === 'enter' || p.type === 'over') {
-        const x = p.position.x / M.s, y = p.position.y / M.s;
-        const over = lastOver = hitAt(x, y);
-        if (over && mode === 'normal' && !dragHover) { dragHover = true; endFollow(false); cancelAi(); touch(); act('look'); }
-        else if (!over) dragHover = false;
-      } else if (p.type === 'leave') { dragHover = false; lastOver = false; }
+      if (p.type === 'enter' || p.type === 'over') dragAt(hitAt(p.position.x / M.s, p.position.y / M.s));
+      else if (p.type === 'leave') { dragHover = false; lastOver = false; }
       else if (p.type === 'drop') {
         // drop 事件若带落点就按落点判，否则用最近一次 over 的结果
         const over = p.position ? hitAt(p.position.x / M.s, p.position.y / M.s) : lastOver;
@@ -641,11 +900,14 @@
         onDrop(p.paths, over);
       }
     });
+    menuP = null;
+    try { menuP = buildToyMenu(); menuP.catch(() => { menuP = null; }); } catch (e) { menuP = null; }  // 预建，第一次右键不卡
+    setTimeout(() => { pendingGreet = performance.now(); }, 1500);   // 启动问候
     setInterval(pollCursor, 50);
     setInterval(syncMonitors, 5000);
     requestAnimationFrame(loop);
   }
   // 排查用：在 WebView2 远程调试里读内部状态（只读，不改任何东西）
-  window.__petDebug = () => ({ cursor, ignoring, mode, lastPhys, pos, K, M, anim: anim && anim.name, hitCenter: hitAt(FEET_X * K, BUBBLE + (stage.h - 8) * K) });
+  window.__petDebug = () => ({ cursor, ignoring, mode, lastPhys, pos, K, M, anim: anim && anim.name, ledge, below: below.length, hitCenter: hitAt(FEET_X * K, BUBBLE + (stage.h - 8) * K) });
   init().catch(err => { console.error(err); win.show().catch(() => {}); });
 })();

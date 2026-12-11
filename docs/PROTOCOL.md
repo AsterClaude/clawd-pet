@@ -87,8 +87,8 @@ Every event carries `"v": 1`. The pet truncates string fields (target to 60 char
 
 All actions live in `art/moves.js`. `node art/build.js` generates `app/ui/art.js` (`window.CLAWD_ART`).
 
-- AI-triggerable actions: `wave` `hop` `dance` `think` `done` `pout` `star` `cookie` `sneeze` `butterfly` `umbrella` `sweep` `stretch` `sleep` `look`
-- Used by the pet itself: `idle` `walk` `pet` `ask` `carried` `fall` `land` `typing` `read` `write` `search` `web` `smash` `summon` `oops`
+- AI-triggerable actions: `wave` `hop` `dance` `think` `done` `pout` `star` `cookie` `sneeze` `butterfly` `umbrella` `sweep` `stretch` `sleep` `look` `juggle` `bubbles`
+- Used by the pet itself: `idle` `walk` `pet` `ask` `carried` `fall` `land` `typing` `read` `write` `search` `web` `smash` `summon` `oops` `pounce` `shaken` `full` `yawn` `dizzy` `startle` `giggle`
 - Only in the private flower version: `water` (not in the AI-triggerable list)
 
 When an action is missing from `art.js`, the pet swaps in a similar one using the fallback table in `app/ui/pet.js`, without raising an error. Random wandering only picks from actions that art.js actually contains.

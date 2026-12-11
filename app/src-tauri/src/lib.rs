@@ -1,9 +1,12 @@
 // Clawd 桌宠的 Rust 端：窗口外壳、托盘、本机事件服务、受限的“移进回收站”命令。
 // 前端（ui/）负责所有动画和交互，这里只做前端做不了、或必须由可信端把关的事。
 mod i18n;
+mod ledges;
 mod server;
 mod settings;
 mod trashing;
+#[cfg(windows)]
+mod webdrop;
 
 use std::sync::Arc;
 
@@ -40,6 +43,23 @@ async fn trash_dropped(
     trashing::trash_dropped(&shared, &path)
 }
 
+/// 扫一条屏幕上的台面（物理像素，见 ledges.rs）。async：GDI 拷屏会阻塞，不能占主线程。
+/// 区域大小、坐标全由前端给；这里只读不写，结果只有几条线段。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // 对应前端 invoke 的扁平参数
+async fn scan_ledges(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    min_len: i32,
+    clear: i32,
+    ctx: i32,
+    mask: Option<[i32; 4]>,
+) -> Result<Vec<ledges::Ledge>, String> {
+    ledges::scan(x, y, w, h, min_len, clear, ctx, mask)
+}
+
 // 菜单文字在 i18n.rs，这里只放菜单项 id 和对应的像素倍数
 const SIZES: [(&str, u8); 3] = [("size-2", 2), ("size-3", 3), ("size-4", 4)];
 
@@ -58,15 +78,24 @@ pub fn run() {
             }
         }))
         .manage(shared)
-        .invoke_handler(tauri::generate_handler![get_settings, discard_dropped, dropped_kinds, trash_dropped])
+        .invoke_handler(tauri::generate_handler![get_settings, discard_dropped, dropped_kinds, trash_dropped, scan_ledges])
         .on_window_event(move |_window, event| {
-            // 白名单在可信端自己记：前端传来的路径必须出现在这里才会被删
+            // 白名单在可信端自己记（Windows 走 webdrop.rs，这里是其他系统）：前端传来的路径必须出现在这里才会被删
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
                 trashing::remember(&shared_for_events, paths);
             }
         })
         .setup(move |app| {
             let shared = shared_for_setup.clone();
+            // 窗口在代码里建（配置里 create:false）：Windows 上要关掉 Tauri 的拖放处理，
+            // 改由 WebView2 自己接文件（原因见 webdrop.rs）；其他系统照旧用 Tauri 的拖放事件。
+            let cfg = app.config().app.windows.iter().find(|w| w.label == "main").cloned().expect("缺少 main 窗口配置");
+            let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?;
+            #[cfg(windows)]
+            let builder = builder.disable_drag_drop_handler();
+            let _win = builder.build()?;
+            #[cfg(windows)]
+            webdrop::attach(&_win, shared.clone())?;
             build_tray(app.handle(), &shared)?;
             server::start(app.handle().clone(), shared.clone());
 
@@ -100,6 +129,7 @@ fn build_tray(app: &tauri::AppHandle, shared: &Arc<Shared>) -> tauri::Result<()>
         size_items.push(CheckMenuItem::with_id(app, id, text, true, cur.scale == k, None::<&str>)?);
     }
     let quiet = CheckMenuItem::with_id(app, "quiet", tx.quiet, true, cur.quiet, None::<&str>)?;
+    let ledges = CheckMenuItem::with_id(app, "ledges", tx.ledges, true, cur.ledges, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", tx.quit, true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
@@ -111,12 +141,14 @@ fn build_tray(app: &tauri::AppHandle, shared: &Arc<Shared>) -> tauri::Result<()>
     }
     items.push(&sep);
     items.push(&quiet);
+    items.push(&ledges);
     items.push(&sep2);
     items.push(&quit);
     let menu = Menu::with_items(app, &items)?;
 
     let shared = shared.clone();
     let quiet_c = quiet.clone();
+    let ledges_c = ledges.clone();
     let mut builder = TrayIconBuilder::new()
         .tooltip("Clawd Pet")
         .menu(&menu)
@@ -130,6 +162,15 @@ fn build_tray(app: &tauri::AppHandle, shared: &Arc<Shared>) -> tauri::Result<()>
                 let snap = {
                     let mut s = shared.settings.lock().unwrap();
                     s.quiet = on;
+                    s.clone()
+                };
+                snap.save();
+                let _ = app.emit("settings-changed", snap);
+            } else if id == "ledges" {
+                let on = ledges_c.is_checked().unwrap_or(true);
+                let snap = {
+                    let mut s = shared.settings.lock().unwrap();
+                    s.ledges = on;
                     s.clone()
                 };
                 snap.save();
