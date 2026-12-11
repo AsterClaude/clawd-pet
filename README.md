@@ -55,15 +55,15 @@ The toy box only opens while Clawd is on its own: not while you are carrying it,
 
 When the app starts, Clawd says hello. Its greeting depends on the time of day, and on the first wake-up of each new day it says hello again. Late at night it asks if you are still up.
 
-The tray menu lets you change the size (2× / 3× / 4×), turn on quiet mode (no AI reactions), turn perching on ledges on or off, and quit.
+The tray menu lets you change the size (2× / 3× / 4×), turn on quiet mode (no AI reactions), turn perching on ledges on or off, turn its own jumping up and down on or off, and quit.
 
 ## Perching on ledges
 
-Clawd also treats long horizontal bars and lines in your other windows as ledges: a toolbar, the top of a text box, a divider line. Pick Clawd up and drop or throw it above one, and it lands there and walks along it. Text doesn't count, and neither does the underside of a box. If you move the window, it rides along. Now and then it walks off the end and drops down. When the ledge goes away, it falls and lands on the next ledge below, or on the bottom edge of the screen if there is none.
+Clawd also treats long horizontal bars and lines in your other windows as ledges: a toolbar, the top of a text box, a divider line. Pick Clawd up and drop or throw it above one, and it lands there and walks along it. Text doesn't count, and neither does the underside of a box. If you move the window, it rides along. Now and then it walks off the end and drops down. It also gets around on its own: every minute or so, if there is a ledge a short jump above it, it walks underneath, crouches and jumps up; and while perched it sometimes walks to an end and hops down on purpose. When the ledge goes away, it falls and lands on the next ledge below, or on the bottom edge of the screen if there is none.
 
-Perching is on by default. To turn it off, uncheck **Perch on ledges** in the tray menu; Clawd then stays on the bottom edge of the screen.
+Perching is on by default. To turn it off, uncheck **Perch on ledges** in the tray menu; Clawd then stays on the bottom edge of the screen. Its own jumping has a separate **Jump up and down** switch right below it (greyed out while perching is off).
 
-**Privacy.** To find ledges, the app reads a narrow strip of screen pixels around Clawd's feet, a few times a second while it is perching or falling. The strip is processed in memory and dropped right away. Nothing is saved, and nothing is sent anywhere. Turning off **Perch on ledges** stops the reading completely.
+**Privacy.** To find ledges, the app reads a narrow strip of screen pixels around Clawd's feet, a few times a second while it is perching or falling, plus one read of the area just above it every now and then when it considers jumping up. The strip is processed in memory and dropped right away. Nothing is saved, and nothing is sent anywhere. Turning off **Perch on ledges** stops the reading completely.
 
 ## Install
 
@@ -73,10 +73,15 @@ Download the Windows installer (`.msi` or `-setup.exe`) from [Releases](https://
 
 ### Claude Code plugin (optional)
 
+Add the marketplace once, then install one of the two variants:
+
 ```
-/plugin marketplace add AsterClaude/clawd-pet
-/plugin install clawd-pet@clawd-pet
+claude plugin marketplace add AsterClaude/clawd-pet
+claude plugin install clawd-pet@clawd-pet        # full: acts out tool calls, plus pet_say / pet_emote for the AI
+claude plugin install clawd-pet-lite@clawd-pet   # lite: acts out tool calls only, no MCP tools, no context cost
 ```
+
+Install one variant, not both: each would send every event to the pet, so it would react twice.
 
 The plugin only talks to a pet running on this machine (`127.0.0.1`); if the pet isn't running it does nothing. When the AI deletes files the pet only acts it out — it never deletes anything on the AI's behalf. See [plugin/README.md](plugin/README.md) for details and [docs/PROTOCOL.md](docs/PROTOCOL.md) for the protocol.
 
@@ -98,6 +103,7 @@ Preview animations: `node art/sheet.js out.png idle:0,10,20 smash:all`. Regenera
 - `art/` — animation source. Each move is a small piece of JS that paints pixels; `build.js` bakes them into frame data.
 - `app/` — the pet itself (Tauri v2, Rust + plain JS).
 - `plugin/` — the Claude Code plugin (hooks plus a zero-dependency MCP server).
+- `plugin-lite/` — the hooks-only variant of the plugin. Its hook scripts are copies of `plugin/`, made by `scripts/sync-lite.js`.
 - `docs/PROTOCOL.md` — the local HTTP protocol between the plugin and the pet.
 
 ## License

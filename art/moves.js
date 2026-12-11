@@ -615,6 +615,17 @@ const moves = {
     dust(g, t, 25);
   })],
 
+  crouch: ['起跳蓄力', seq(6, (g, t) => {
+    // 自己要往台面上跳（或跳下来）：盯住落点、压低身子蓄一下力，姿势和扑光标的蓄力一致
+    if (t < 2) clawd(g, { eyes: 'wide', ly: -1, sq: 1, armL: 1, armR: 1 });
+    else clawd(g, { sq: 2, dy: 1, legs: [3, 3, 3, 3], armL: 2, armR: 2, eyes: 'wide', ly: -1, flower: { dy: 1 } });
+  })],
+
+  leap: ['腾空', seq(4, (g, t) => {
+    // 跳在半空（位移由 pet.js 的物理给，这里只画姿势）：身子拉长、两手高举，小幅晃动
+    clawd(g, { sq: -1, legs: [5, 5, 5, 5], armL: t % 4 < 2 ? -7 : -8, armR: t % 4 < 2 ? -8 : -7, eyes: 'happy', flower: { dy: -1 } });
+  })],
+
   shaken: ['被摇晕', seq(24, (g, t) => {
     // 拎着被左右乱甩：身子跟着荡、×× 眼、头顶转星星、甩出汗
     const k = Math.floor(t / 3) % 2, s = k ? 1 : -1;
@@ -697,7 +708,7 @@ const STAGE = { w: 96, h: 50, ox: 20, oy: 13, feetX: 27, ground: 37 };
 const meta = {
   idle: { loop: true }, umbrella: { loop: true }, dance: { loop: true }, ask: { loop: true },
   walk: { loop: true }, carried: { loop: true }, fall: { loop: true }, sleep: { loop: true }, giggle: { loop: true },
-  shaken: { loop: true }, bubbles: { loop: true }, juggle: { loop: true },
+  shaken: { loop: true }, leap: { loop: true }, bubbles: { loop: true }, juggle: { loop: true },
   typing: { loop: true }, search: { loop: true }, web: { loop: true },
   read: { loop: true, label: [45, 19] },
   write: { loop: true, label: [45, 23] },

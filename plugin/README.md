@@ -9,6 +9,16 @@ Makes the desktop pet act out what Claude Code is doing, and gives the AI two to
 /plugin install clawd-pet@clawd-pet
 ```
 
+## Lite variant
+
+`clawd-pet-lite` (in the repository's `plugin-lite/` folder) has the same hooks, so Clawd acts out the same tool calls and session state, but no MCP server: no `pet_say` or `pet_emote`, and no tool definitions or instructions in the AI's context. Use it if you want the acts without the AI-controlled speech.
+
+```
+/plugin install clawd-pet-lite@clawd-pet
+```
+
+Install one or the other, not both. Both register the same hooks, so every event would reach the pet twice.
+
 ## What it does
 
 - Tool calls: reading, editing, searching, browsing, running commands, deleting files and dispatching subagents each get their own little act.
@@ -32,3 +42,5 @@ From the repository root:
 ```
 node plugin/test/run.js
 ```
+
+`plugin-lite/` holds copies of `plugin/scripts/notify.js`, `plugin/lib/endpoint.js` and `plugin/hooks/hooks.json`, because an installed plugin can only use files inside its own folder. After changing any of those three, run `node scripts/sync-lite.js`; the test fails until the copies match.
