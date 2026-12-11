@@ -44,6 +44,8 @@ const WIN_SWITCH = /^\/[A-Za-z]{1,2}(:.*)?$/;
 const str = (v) => (typeof v === 'string' ? v : '');
 // 按码点截断，避免把一个 emoji 或汉字的代理对从中间切开。
 const clip = (s, n = 60) => Array.from(s).slice(0, n).join('');
+// run 的命令最多留这么多字（桌宠一行放不下会分段打字）
+const RUN_MAX = 80;
 const oneLine = (s) => str(s).replace(/[\r\n]+/g, ' ').trim();
 
 // 同时认 / 和 \ 作为分隔符，Windows 路径在 Unix 上也能取到文件名。
@@ -172,6 +174,61 @@ function maskSecrets(s) {
   return maskLongRuns(t);
 }
 
+// ---- run 的命令：挑出有意义的部分给人看 ----
+// 开头那些只是在铺环境的段（cd、source、export、set -e、单独的 VAR=val）跳过，从真正干活的那一段开始；
+// 全是铺垫就原样保留。注释行整行去掉。绝对路径只留最后一段，目录前缀对人没用还占地方。
+const BOILERPLATE = [
+  /^cd(\s|$)/i,
+  /^(source|\.)\s+\S/,
+  /^export\s/,
+  /^set\s+[-+]\w/,
+  /^(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s*)+$/,     // 只有赋值（VAR=val），后面没有命令
+];
+// 在引号外按 &&、;、换行切开（|| 和 | 不切：后面那段是否执行取决于前面，不算铺垫）
+function splitLeading(cmd) {
+  const parts = [];
+  let quote = null, start = 0;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '&' && cmd[i + 1] === '&') { parts.push([start, i]); start = i + 2; i++; continue; }
+    if (ch === ';' || ch === '\n') { parts.push([start, i]); start = i + 1; }
+  }
+  parts.push([start, cmd.length]);
+  return parts;
+}
+function skipBoilerplate(cmd) {
+  const parts = splitLeading(cmd);
+  for (const [a, b] of parts) {
+    const seg = cmd.slice(a, b).trim();
+    if (seg !== '' && !BOILERPLATE.some((re) => re.test(seg))) return cmd.slice(a);
+  }
+  return cmd;                                               // 全是铺垫：保留原样
+}
+// 引号里的绝对路径（含空格）和没引号的绝对路径（Windows 盘符或 Unix 的 /a/b）都缩成最后一段。
+// URL（://）、选项、相对路径、/q 这类 Windows 开关不动
+const ABS = '(?:[A-Za-z]:[\\\\/]|\\/)';
+const QUOTED_PATH = new RegExp('^' + ABS);
+// 引号串整段匹配：整段就是路径才缩，提交信息这类句子里提到的 /api/x 不动
+const QUOTED_OR_BARE = new RegExp('"([^"]*)"|\'([^\']*)\'|(^|[\\s=(])(' + ABS + '[^\\s"\'|&;<>()]*)', 'g');
+const lastPart = (p) => {
+  if (!/[\\/]/.test(p.slice(1))) return p;                  // /q、/s:x
+  const b = baseName(p);
+  return b === '' || /^[A-Za-z]:$/.test(b) ? p : b;
+};
+const shortenPaths = (s) => s.replace(QUOTED_OR_BARE, (m, dq, sq, pre, p) => {
+  if (p !== undefined) return pre + lastPart(p);
+  const inner = dq ?? sq;
+  return QUOTED_PATH.test(inner) ? m[0] + lastPart(inner) + m[0] : m;
+});
+const stripComments = (s) => s.split(/\r\n|\r|\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
+// 先抹密钥再动别的：后面的跳过和截断都不会把密钥切出半截来
+function runTarget(command) {
+  const masked = stripComments(maskSecrets(str(command)));
+  return clip(oneLine(shortenPaths(skipBoilerplate(masked))), RUN_MAX).trimEnd();
+}
+
 // 未知 / MCP 工具只给个短名：mcp__plugin_x_y__pet_say → pet_say
 function shortToolName(name) {
   const s = str(name);
@@ -186,7 +243,7 @@ function normalizeTool(name, input) {
     const command = str(input.command);
     const del = deleteTarget(command);
     if (del !== null) return { action: 'delete', target: del };
-    return { action: 'run', target: clip(maskSecrets(oneLine(command)), 40) };
+    return { action: 'run', target: runTarget(command) };
   }
 
   // mcp__ 前缀的工具和未知工具都不在表里，落到 other。
@@ -293,4 +350,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { toEvent, normalizeTool, deleteTarget, tokenize, maskSecrets, shortToolName };
+module.exports = { toEvent, normalizeTool, runTarget, deleteTarget, tokenize, maskSecrets, shortToolName };

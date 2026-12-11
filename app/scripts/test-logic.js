@@ -96,8 +96,11 @@ t('busy：开始、刷新、结束、过期', () => {
   s = L.busyStep(s, ev('notify', 'permission', 'zz'), 9000); assert(!('zz' in s));   // 没在忙的不会被 permission 拉起来
   s = L.busyStep(s, ev('notify', 'done', 'a'), 9500); assert.deepStrictEqual(Object.keys(s), ['b']);
   s = L.busyStep(s, ev('notify', 'idle', 'b'), 9600); assert(!L.isBusy(s, 9600));
-  assert.deepStrictEqual(L.busyStep({}, { kind: 'tool', action: 'read', session: 'q' }, 1), {});   // 迟到的 tool/fail 不会让没在忙的 session 又忙起来
-  assert.deepStrictEqual(L.busyStep({}, { kind: 'fail', session: 'q' }, 1), {});
+  assert.deepStrictEqual(L.busyStep({}, { kind: 'tool', action: 'read', session: 'q' }, 1), { q: 1 });   // 没有 prompt 事件的回合（中途启动、后台任务唤醒）：工具事件也开始忙
+  assert.deepStrictEqual(L.busyStep({}, { kind: 'fail', session: 'q' }, 1), {});                       // Esc 之后迟到的失败不会让它又忙起来
+  s = L.busyStep(L.busyStep({}, ev('notify', 'busy', 'a'), 0), ev('notify', 'done', 'a'), 1);
+  assert.deepStrictEqual(L.busyStep(s, { kind: 'tool', action: 'run', session: 'a' }, 2), { a: 2 });   // Stop 之后后台子代理还在用工具：确实在干活
+  assert.strictEqual(L.BUSY_TTL_MS, 10 * 60 * 1000);
   const may = L.busyMayStart;
   assert(may({ name: 'idle', ext: false }) && may({ name: 'look', ext: true, done: true }));
   for (const bad of [{ name: 'pet', ext: false }, { name: 'pout', ext: false }, { name: 'land', ext: false }, { name: 'wave', ext: false }, { name: 'idle', ext: true }, { name: 'pounce', ext: true, done: false }])
@@ -110,10 +113,26 @@ t('busy：开始、刷新、结束、过期', () => {
   assert.deepStrictEqual(L.busyStep({}, ev('notify', 'busy', undefined), 5), { '': 5 });   // 没有 session 也记
   assert(ART.moves.laptop && ART.moves.laptop.loop && ART.moves.laptop.frames.length > 0);
   assert.strictEqual(L.resolveMove({ typing: 1 }, 'laptop'), 'typing');       // 没画 laptop 时退回 typing
+  assert.strictEqual(L.resolveMove({ think: 1, idle: 1 }, 'ponder'), 'think'); // 没画 ponder 时退回 think，再没有就 idle
+  assert.strictEqual(L.resolveMove({ idle: 1 }, 'ponder'), 'idle');
+});
+t('busy：ponder 和 laptop 轮流演', () => {
+  const S = L.BUSY_SWITCH_MS;
+  assert.strictEqual(S, 10000);
+  assert.deepStrictEqual([0, S - 1, S, 2 * S - 1, 2 * S, 3 * S].map(e => L.busyMove(e, 'ponder')), ['ponder', 'ponder', 'laptop', 'laptop', 'ponder', 'laptop']);
+  assert.deepStrictEqual([0, S, 2 * S].map(e => L.busyMove(e, 'laptop')), ['laptop', 'ponder', 'laptop']);
+  assert.strictEqual(L.busyMove(-5, 'ponder'), 'ponder');
+  assert.strictEqual(L.busyFirst(true, 'ponder'), 'ponder');    // 刚提交 prompt：先想
+  assert.strictEqual(L.busyFirst(true, 'laptop'), 'ponder');
+  assert.strictEqual(L.busyFirst(false, 'ponder'), 'laptop');   // 被工具动作打断后回来：接着演另一个
+  assert.strictEqual(L.busyFirst(false, 'laptop'), 'ponder');
+  assert.strictEqual(L.busyFirst(false, undefined), 'ponder');
+  assert.strictEqual(L.mapEvent({ kind: 'notify', type: 'busy' }), null);   // busy 自己不直接演
 });
 t('标签：typing/search/web/summon/other 也带，按动作截断', () => {
   const lab = (action, target) => L.mapEvent({ kind: 'tool', action, target }).label;
-  assert.strictEqual(lab('run', 'npm run build -- --watch --verbose'), 'npm run build -- --watch');   // 24 字
+  assert.strictEqual(lab('run', 'npm run build -- --watch --verbose'), 'npm run build -- --watch --verbose');
+  assert.strictEqual(lab('run', 'x'.repeat(100)).length, 80);
   assert.strictEqual(lab('run', 'ls'), 'ls');
   assert.strictEqual(lab('search', 'TODO'), 'TODO');
   assert.strictEqual(lab('web', 'example.com'), 'example.com');
@@ -121,7 +140,9 @@ t('标签：typing/search/web/summon/other 也带，按动作截断', () => {
   assert.strictEqual(lab('other', 'pet_say'), 'pet_say');
   assert.strictEqual(lab('other', ''), null);
   assert.strictEqual(lab('read', 'x'.repeat(100)).length, 60);          // 原有的 read/write/smash 照旧
-  assert.strictEqual(lab('web', 'w'.repeat(100)).length, 28);
+  assert.strictEqual(lab('web', 'w'.repeat(100)).length, 40);
+  assert.strictEqual(lab('search', 's'.repeat(100)).length, 40);
+  assert.strictEqual(lab('other', 'o'.repeat(100)).length, 30);
   assert.strictEqual(L.mapEvent({ kind: 'fail', target: 'x' }).label, null);
   assert.strictEqual(L.mapEvent({ kind: 'emote', move: 'think' }).label, null);
   // 每个会带标签的动作都得有锚点，否则标签永远显示不出来（smash 在 pet.js 里有默认锚点）
@@ -432,6 +453,102 @@ t('自己跳：弹道规划、选台面、选跳下的端点、限制条件', ()
   assert(lo === 30000 && hi === 100000 && L.jumpDelay('miss', () => 0) === 15000 && L.jumpDelay('first', () => 1) === 40000);
   for (const n of ['crouch', 'leap']) assert(ART.moves[n] && ART.moves[L.resolveMove(ART.moves, n)], n);
   assert(ART.moves.leap.loop && !ART.moves.crouch.loop);
+});
+
+t('弹出的字：分段（优先在空格断、不加省略号、宽字符算两倍）', () => {
+  const w1 = () => 1, wide = c => (/[\u4e00-\u9fff]/.test(c) ? 2 : 1);
+  assert.deepStrictEqual(L.tagChunks('', w1, 10), []);
+  assert.deepStrictEqual(L.tagChunks('   ', w1, 10), []);
+  assert.deepStrictEqual(L.tagChunks('npm test', w1, 10), ['npm test']);
+  assert.deepStrictEqual(L.tagChunks('npm run build --watch', w1, 15), ['npm run build', '--watch']);
+  assert.deepStrictEqual(L.tagChunks('npm run build --watch', w1, 8), ['npm run', 'build', '--watch']);
+  assert.deepStrictEqual(L.tagChunks('abcdefghijklmnop', w1, 6), ['abcdef', 'ghijkl', 'mnop']);       // 没有空格：硬断
+  assert.deepStrictEqual(L.tagChunks('aaaa bbbbbbbbbb c', w1, 6), ['aaaa', 'bbbbbb', 'bbbb c']);      // 长词先硬断
+  assert.deepStrictEqual(L.tagChunks('一二三四五六', wide, 6), ['一二三', '四五六']);
+  assert.deepStrictEqual(L.tagChunks('ab cd', w1, 2), ['ab', 'cd']);                                  // 刚好断在空格上
+  assert.deepStrictEqual(L.tagChunks('abc', w1, 0), ['a', 'b', 'c']);                                 // 窗口再窄也每段至少一个字符，不死循环
+  for (const s of ['git commit -m "fix the thing" && git push origin main', 'x'.repeat(80), 'a b  c   d e f']) {
+    const ch = L.tagChunks(s, w1, 9);
+    assert(ch.every(c => c.length <= 9 && c === c.trim() && c.length > 0), JSON.stringify(ch));
+    assert.strictEqual(ch.join('').replace(/ /g, ''), s.replace(/ /g, ''));                         // 一个字符都不丢
+    assert(!ch.some(c => c.includes('…')));
+  }
+  assert.deepStrictEqual(L.tagChunks('😀😀😀😀', w1, 2), ['😀😀', '😀😀']);                             // 按码点，不切开代理对
+});
+t('弹出的字：缩短文件名保留扩展名', () => {
+  const w1 = () => 1;
+  assert.strictEqual(L.tagFit('notes.md', w1, 20), 'notes.md');
+  const f = L.tagFit('a-very-long-file-name-for-testing.tsx', w1, 16);
+  assert(f.endsWith('.tsx') && f.includes('…') && Array.from(f).length <= 16, f);
+  assert.strictEqual(L.tagFit('x'.repeat(40), w1, 10).length, 10);                                   // 没扩展名：头 + …
+  assert(L.tagFit('.gitignore-with-a-long-tail', w1, 8).includes('…'));
+  const wide = c => (/[\u4e00-\u9fff]/.test(c) ? 2 : 1);
+  assert(Array.from(L.tagFit('很长很长很长很长的文件名.docx', wide, 14)).reduce((s, c) => s + wide(c), 0) <= 14);
+});
+t('弹出的字：时间线', () => {
+  const T = L.TAG, hold = n => n * T.charMs + T.popMs + T.holdMs, dur = n => hold(n) + T.floatMs;
+  assert.strictEqual(L.tagTimeline([], 0, false), null);
+  // 单段、只演一次：一直停在最后
+  assert.deepStrictEqual(L.tagTimeline([5], 0, false), { ci: 0, local: 0, float: 0 });
+  assert.deepStrictEqual(L.tagTimeline([5], 1e7, false), { ci: 0, local: 1e7, float: 0 });
+  // 多段：第一段飘走后换第二段，第二段（最后一段）不飘
+  const a = L.tagTimeline([5, 3], hold(5) + T.floatMs / 2, false);
+  assert(a.ci === 0 && Math.abs(a.float - 0.5) < 1e-9);
+  assert.deepStrictEqual(L.tagTimeline([5, 3], dur(5) + 100, false), { ci: 1, local: 100, float: 0 });
+  assert.strictEqual(L.tagTimeline([5, 3], dur(5) + 1e6, false).float, 0);
+  assert.strictEqual(L.tagTimeline([5, 3], dur(5) - 1, false).ci, 0);
+  // 循环：最后一段也飘走，之后停一会儿什么都不显示，再从头
+  assert.strictEqual(L.tagTimeline([5], hold(5) + T.floatMs, true), null);
+  assert.strictEqual(L.tagTimeline([5], dur(5) + T.loopPauseMs - 1, true), null);
+  assert.deepStrictEqual(L.tagTimeline([5], dur(5) + T.loopPauseMs + 70, true), { ci: 0, local: 70, float: 0 });
+  assert.strictEqual(L.tagTimeline([5, 3], 0, true).ci, 0);
+  assert.strictEqual(L.tagTimeline([5, 3], dur(5), true).ci, 1);
+  assert.strictEqual(L.tagTimeline([5], -50, true).local, 0);
+  // 打字速度：约 50–70ms 一个字
+  assert(T.charMs >= 50 && T.charMs <= 70);
+});
+t('弹出的字：单个字的姿势', () => {
+  const T = L.TAG, P = L.tagPose;
+  assert.deepStrictEqual(P(-1, 0), { a: 0, dy: T.startDy });                       // 还没轮到：看不见
+  const p0 = P(0, 0); assert(p0.a === 0 && p0.dy === T.startDy);
+  let minDy = Infinity;
+  for (let age = 0; age <= T.popMs; age += 5) { const p = P(age, 0); minDy = Math.min(minDy, p.dy); assert(p.a >= 0 && p.a <= 1); }
+  assert(Math.abs(minDy + T.overshoot) < 0.5, '冲过头约 ' + T.overshoot + 'px：' + minDy);
+  const end = P(T.popMs, 0); assert(Math.abs(end.dy) < 1e-9 && end.a === 1);       // 落定在 0
+  assert.deepStrictEqual(P(5000, 0), { a: 1, dy: 0 });
+  const f = P(5000, 1); assert(f.a === 0 && f.dy === -T.floatDy);                  // 飘走：淡出并上移
+  assert(P(5000, 0.5).a > 0 && P(5000, 0.5).a < 1);
+  assert(T.startDy <= 6, '起点贴近原位，不会盖到脸和花');
+});
+t('弹出的字：落位避开身子、不出窗口', () => {
+  const body = { x0: 100, x1: 160, top: 120 }, base = { winW: 288, h: 13, body, topPad: 6 };
+  // 头顶正上方：底边已在身子顶以上，不动
+  assert.deepStrictEqual(L.tagPlace({ ...base, ax: 130, ay: 110, w: 80 }), { left: 90, top: 97 });
+  // 侧边的字太宽、横向压到身子且底边在身子顶以下：整行抬到身子上方
+  const p = L.tagPlace({ ...base, ax: 190, ay: 150, w: 120 });
+  assert(p.left + 120 > body.x0 && p.top + 13 === body.top, JSON.stringify(p));
+  // 不相交（在身子右边、窄）：保持原位
+  assert.deepStrictEqual(L.tagPlace({ ...base, ax: 220, ay: 150, w: 40 }), { left: 200, top: 137 });
+  // 夹在窗口里：左右留 margin，上沿留 topPad
+  assert.strictEqual(L.tagPlace({ ...base, ax: 5, ay: 110, w: 80 }).left, L.TAG.margin);
+  assert.strictEqual(L.tagPlace({ ...base, ax: 285, ay: 110, w: 80 }).left, 288 - 80 - L.TAG.margin);
+  assert.strictEqual(L.tagPlace({ ...base, ax: 130, ay: 8, w: 40 }).top, 6);
+  assert.strictEqual(L.tagPlace({ winW: 288, h: 13, ax: 50, ay: 150, w: 40 }).left, 30);       // 没给 body 也能用
+  // 每个带标签的动作的锚点：整行（最宽一整行）放下去不盖脸：底边在身子顶以上或横向不相交（在真实几何下验证）
+  const K = 2, geo = { K, stageW: ART.stage.w, ox: ART.stage.ox, oy: ART.stage.oy, mirror: false };
+  const winW = ART.stage.w * K;
+  for (const mirror of [false, true]) {
+    const g = { ...geo, mirror };
+    const a = L.toWindow(L.BODY_ZONE.x0, L.BODY_ZONE.top, g), b = L.toWindow(L.BODY_ZONE.x1, L.BODY_ZONE.top, g);
+    const bz = { x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), top: a.y };
+    for (const mv of Object.keys(L.LABELED)) {
+      const anchor = ART.moves[mv] && ART.moves[mv].label; if (!Array.isArray(anchor)) continue;
+      const q = L.toWindow(anchor[0], anchor[1], g);
+      const pl = L.tagPlace({ winW, ax: q.x, ay: q.y, w: winW - 2 * L.TAG.margin, h: 13, body: bz, topPad: 6 });
+      assert(pl.top + 13 <= bz.top, mv + ' 最宽的一行会盖到身子');
+      assert(pl.left >= 0 && pl.left + winW - 2 * L.TAG.margin <= winW && pl.top >= 6, mv + ' 出窗口');
+    }
+  }
 });
 
 console.log(`\n${n} 组测试通过`);

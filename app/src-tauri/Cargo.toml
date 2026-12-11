@@ -1,6 +1,6 @@
 [package]
 name = "clawd-pet"
-version = "0.4.0"
+version = "0.5.0"
 description = "Clawd desktop pet: drop files on it and it smashes them into the Recycle Bin"
 edition = "2021"
 publish = false

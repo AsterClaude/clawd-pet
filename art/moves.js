@@ -423,14 +423,24 @@ const moves = {
     }
   })],
 
-  // 一个回合在进行（模型在想、在写长内容，还没有具体工具事件）：Clawd 蹲低、侧身，面前地上摆一台侧视的薄电脑，伸手敲键盘。
-  // 和 typing 的区别：typing 是电脑立在身前、只见屏幕背面；这里是身侧的一台，细细的底座加一块向后仰的屏幕。不加特效。
-  laptop: ['掏电脑干活', seq(48, (g, t) => {
-    const k = Math.floor(t / 2) % 2, blink = t === 30 || t === 31;
-    clawd(g, { turn: 1, lean: 1, sq: 1, dy: 1, legs: [3, 3, 3, 3], lx: 1, ly: 1, eyes: blink ? 'shut' : 'open', armL: k ? 1 : 0, armR: 3 + k });
-    // 电脑（侧视）：小小一台紧贴在身前，薄底座加一小块向后仰的屏幕，手直接按在键盘上
-    g.R(C.grey, 37, 35, 8, 1); g.R(C.dark, 37, 36, 8, 1);
-    for (let j = 0; j < 5; j++) { g.R(C.grey, 44 + (j > 2 ? 1 : 0), 34 - j, 1, 1); g.R(C.dark, 45 + (j > 2 ? 1 : 0), 34 - j, 1, 1); }
+  // 回合在进行、又没有具体工具事件时，laptop 和 ponder 轮流演。
+  // 和 typing 的区别：typing 的电脑立在身前，只见屏幕背面；这里坐在地上，电脑是侧视的，两只手轮流敲。
+  laptop: ['坐着敲电脑', seq(72, (g, t) => {
+    const rest = span(t, 48, 62), k = Math.floor(t / 2) % 2;               // 敲一阵，停下来看看屏幕，再接着敲
+    const bob = !rest && t % 12 < 2 ? 1 : 0;                                 // 敲得起劲，身子跟着一沉
+    g.R(C.grey, 47, 35, 1, 1); g.R(C.dark, 37, 36, 11, 1); g.R(C.grey, 37, 35, 10, 1);   // 底座
+    for (let j = 0; j < 8; j++) { const x = 47 + (j >> 1); g.R(C.lens, x, 34 - j); g.R(C.grey, x + 1, 34 - j); }   // 往后仰的屏幕，亮面朝 Clawd
+    g.R(C.shade, 35, rest ? 32 : 31 + k, 7, 3);                            // 远处那只手
+    clawd(g, { turn: 1, sq: 1 + bob, dy: 2, legs: [2, 2, 2, 2], lx: -1, ly: rest ? 0 : 1, armL: null, armR: null, eyes: t === 54 || t === 55 ? 'shut' : 'open' });
+    g.R(C.body, 32, rest ? 31 : 32 - k, 7, 3);  // 近处这只手，从身前伸出去
+  })],
+
+  ponder: ['挠头想事情', seq(72, (g, t) => {
+    const tap = t % 12 < 3, n = Math.floor(t / 8) % 4, up = Math.floor(t / 18) % 2;
+    clawd(g, { lx: up ? 1 : 0, ly: -1, armR: -5, armRX: -(Math.floor(t / 3) % 2 && t % 36 < 18), legs: [4, 4, 4, tap ? 3 : 4], eyes: t === 34 || t === 35 ? 'shut' : 'open' });
+    g.R(C.cream, 41, 17, 2, 2); g.R(C.cream, 43, 13, 3, 3);                // 往上冒的想法泡泡
+    g.R(C.cream, 43, 4, 13, 7); g.R(C.cream, 42, 5, 15, 5); g.R(C.cream, 45, 3, 9, 9);
+    for (let i = 0; i < n; i++) g.R(C.dark, 45 + i * 4, 7, 2, 2);          // 点点点
   })],
 
   read: ['戴眼镜看书', seq(48, (g, t) => {
@@ -719,7 +729,7 @@ const meta = {
   idle: { loop: true }, umbrella: { loop: true }, dance: { loop: true }, ask: { loop: true },
   walk: { loop: true }, carried: { loop: true }, fall: { loop: true }, sleep: { loop: true }, giggle: { loop: true },
   shaken: { loop: true }, leap: { loop: true }, bubbles: { loop: true }, juggle: { loop: true },
-  typing: { loop: true, label: [27, 15] }, laptop: { loop: true }, search: { loop: true, label: [27, 15] }, web: { loop: true, label: [14, 15] },
+  typing: { loop: true, label: [27, 15] }, laptop: { loop: true }, ponder: { loop: true }, search: { loop: true, label: [27, 15] }, web: { loop: true, label: [14, 15] },
   summon: { label: [27, 12] }, think: { label: [16, 15] },
   read: { loop: true, label: [45, 19] },
   write: { loop: true, label: [45, 23] },

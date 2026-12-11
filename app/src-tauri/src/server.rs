@@ -167,7 +167,7 @@ fn sanitize(v: &Value) -> Option<Value> {
     match kind.as_str() {
         "tool" => {
             put("action", 16);
-            put("target", 60);
+            put("target", 80);
             put("tool", 40);
             put("session", 16);
         }

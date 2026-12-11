@@ -43,7 +43,7 @@
   let ledge = null;          // 当前站着的台面 {y,x0,x1,open0,open1}；null = 站在显示器底边
   let below = [];            // 空中/拖拽时扫到的脚下候选
   let ledgeOn = true;        // 托盘开关
-  let detailsOn = true;      // 托盘开关：显示工作内容（AI 事件带来的小标签）。关了就一个标签都不出
+  let detailsOn = true;      // 托盘开关：显示工作内容（AI 事件带来的弹出的字）。关了就一个字都不出
   let climbOn = true;        // 托盘开关：自己跳上跳下（依赖 ledgeOn）
   let scanBusy = false;      // 一次只放一个扫描在途
   let lastScan = 0, scanPause = 0, scanGen = 0, scanMiss = 0, scanErrLogged = false;
@@ -349,19 +349,78 @@
     tailEl.style.display = 'block';
   }
 
-  // 小标签：锚点是标签底边中心。labelUntil 之后（道具砸下去了）就收掉
-  function renderTag() {
+  // 弹出的字（工作内容、砸的文件名）：一个字一个字蹦出来排成一行（时间线见 logic.js 的 tagTimeline）。
+  // 锚点是这一行底边中心，来自 moves.js 的 label；labelUntil 之后（道具砸下去了）就收掉。
+  // 一行放不下就分段（命令、文件名按窗口宽度）；typing 的整条命令打完停一下再循环，其余只打一遍、停在最后一段
+  // （砸文件例外：只有一段，名字缩短中间也要整个露出来，锤子落下前一直看得见）。
+  // 这一段的 DOM 只在换段时重建，每帧只改变了的字的 transform/opacity。内容一律 textContent，不进 innerHTML
+  const tagSt = { anim: null, text: '', maxW: 0, t0: 0, chunks: [], lens: [], loop: false, ci: -1, spans: [], sig: [], w: 0, h: 13, pos: '' };
+  const measureCtx = document.createElement('canvas').getContext('2d');
+  const charW = new Map();
+  let measureFont = '';
+  function syncFont() {                                        // 用页面上实际生效的字体量字宽，样式一改这里自动跟着
+    const font = getComputedStyle(tagEl).font;
+    if (font !== measureFont) { measureFont = font; measureCtx.font = font; charW.clear(); }
+  }
+  function widthOf(ch) {
+    let w = charW.get(ch);
+    if (w === undefined) { w = measureCtx.measureText(ch).width; charW.set(ch, w); }
+    return w;
+  }
+  function tagReset() {
+    if (tagSt.anim === null && tagSt.ci < 0) { tagEl.style.display = 'none'; return; }
+    Object.assign(tagSt, { anim: null, text: '', chunks: [], lens: [], ci: -1, spans: [], sig: [], pos: '' });
+    tagEl.textContent = '';
+    tagEl.style.display = 'none';
+  }
+  function tagBuild(ci) {
+    tagSt.ci = ci;
+    tagEl.textContent = '';
+    tagSt.spans = Array.from(tagSt.chunks[ci]).map(c => {
+      const s = document.createElement('span');
+      s.textContent = c;
+      tagEl.appendChild(s);
+      return s;
+    });
+    tagSt.sig = tagSt.spans.map(() => '');
+    tagEl.style.display = 'block';
+    tagSt.w = tagEl.offsetWidth; tagSt.h = tagEl.offsetHeight; tagSt.pos = '';
+  }
+  function renderTag(now) {
     const m = moveData();
-    let text = anim.label;
+    const text = anim.label;
     let anchor = Array.isArray(m.label) ? m.label : null;
     if (text && !anchor && anim.name === 'smash') anchor = [stage.feetX + 15, 4]; // 没标锚点：放头顶右上
-    if (!text || !anchor || (m.labelUntil != null && anim.i >= m.labelUntil)) { tagEl.style.display = 'none'; return; }
-    if (tagEl.textContent !== text) tagEl.textContent = text;
-    tagEl.style.display = 'block';
-    const p = L.toWindow(anchor[0], anchor[1], geo());
-    const w = tagEl.offsetWidth, h = tagEl.offsetHeight;
-    tagEl.style.left = Math.max(0, Math.min(winW() - w, p.x - w / 2)) + 'px';
-    tagEl.style.top = Math.max(0, p.y - h) + 'px';
+    if (!text || !anchor || (m.labelUntil != null && anim.i >= m.labelUntil)) { tagReset(); return; }
+    const maxW = winW() - 2 * L.TAG.margin - 2;               // 再留 2px 给描边
+    if (tagSt.anim !== anim || tagSt.text !== text) {
+      Object.assign(tagSt, { anim, text, t0: now, maxW: 0, ci: -1 });
+      tagSt.loop = anim.name === 'typing';
+    }
+    if (tagSt.maxW !== maxW) {                                 // 换了像素倍数：窗口宽度变了，重新分段（时间不重来）
+      tagSt.maxW = maxW;
+      syncFont();
+      tagSt.chunks = anim.name === 'smash' ? [L.tagFit(text, widthOf, maxW)] : L.tagChunks(text, widthOf, maxW);
+      tagSt.lens = tagSt.chunks.map(c => Array.from(c).length);
+      tagSt.ci = -1;
+    }
+    tagEl.style.visibility = bubble.text ? 'hidden' : 'visible';   // 和气泡撞在一起时让气泡（计时照常走）
+    const tl = L.tagTimeline(tagSt.lens, now - tagSt.t0, tagSt.loop);
+    if (!tl) { tagEl.style.display = 'none'; tagSt.ci = -1; return; }
+    if (tl.ci !== tagSt.ci) tagBuild(tl.ci);
+    for (let k = 0; k < tagSt.spans.length; k++) {
+      const p = L.tagPose(tl.local - k * L.TAG.charMs, tl.float);
+      const dy = Math.round(p.dy * 2) / 2, a = Math.round(p.a * 20) / 20;
+      const sig = dy + '|' + a;
+      if (sig !== tagSt.sig[k]) { tagSt.sig[k] = sig; tagSt.spans[k].style.transform = 'translateY(' + dy + 'px)'; tagSt.spans[k].style.opacity = a; }
+    }
+    const g = geo();
+    const q = L.toWindow(anchor[0], anchor[1], g);
+    const b0 = L.toWindow(L.BODY_ZONE.x0, L.BODY_ZONE.top, g), b1 = L.toWindow(L.BODY_ZONE.x1, L.BODY_ZONE.top, g);
+    const at = L.tagPlace({ ax: q.x, ay: q.y, w: tagSt.w, h: tagSt.h, winW: winW(), topPad: L.TAG.overshoot + 3,
+      body: { x0: Math.min(b0.x, b1.x), x1: Math.max(b0.x, b1.x), top: b0.y } });
+    const pos = at.left + ',' + at.top;
+    if (pos !== tagSt.pos) { tagSt.pos = pos; tagEl.style.left = at.left + 'px'; tagEl.style.top = at.top + 'px'; }
   }
 
   // ---------- 点击穿透 ----------
@@ -698,17 +757,26 @@
 
   // ---------- AI 事件 ----------
   let aiQueue = [], aiCur = null;
-  let busySt = {};           // 回合进行中的 session（logic.js busyStep）。空档播 laptop
+  let busySt = {};           // 回合进行中的 session（logic.js busyStep）。空档轮流播 ponder 和 laptop
+  let busyFresh = false;     // 刚收到 busy（提交了 prompt）、还没开始演：下一次从 ponder 开始
+  let lastBusyMove = '';     // 忙的时候最近演的是 ponder 还是 laptop；被工具动作打断后接着演另一个
   const busy = () => mode !== 'normal';
   function cancelAi() { aiCur = null; }
   function startAi(item) {
     aiCur = { item, t0: performance.now() };
     if (item.move === 'cookie') feed = L.recordEat(feed, aiCur.t0);   // AI 喂的也算一块，但不会因此撑着
+    if (item.busy) lastBusyMove = item.move;
     act(item.move, { ext: true, forceLoop: !!item.forceLoop, label: item.label });
   }
-  // 队列空了、还有 session 在忙：顺着 AI 事件的同一条路演 laptop（follow/拖拽/睡着等闸门都在 aiTick 里，jumpAllowed 也靠 aiCur 挡住）
+  // 队列空了、还有 session 在忙：顺着 AI 事件的同一条路演 ponder / laptop（follow/拖拽/睡着等闸门都在 aiTick 里，jumpAllowed 也靠 aiCur 挡住）。
+  // since 是这一段忙开始的时间，first 是先演哪个；之后每 BUSY_SWITCH_MS 换一个（换的时候等当前这一圈演完，见 aiTick）。
+  // 没画的动作由 FALLBACK 顶替，forceLoop 让顶替的单次动作（think）也循环
   const turnBusy = now => L.isBusy(busySt, now);
-  function startBusy() { startAi({ move: 'laptop', label: null, maxMs: L.LOOP_MAX_MS, busy: true }); }
+  function startBusy(now) {
+    const first = L.busyFirst(busyFresh, lastBusyMove);
+    busyFresh = false;
+    startAi({ move: first, first, since: now, label: null, forceLoop: true, maxMs: L.LOOP_MAX_MS, busy: true });
+  }
   function aiTick(now) {
     if (busy()) return;
     if (anim.name === 'startle') return;                // 惊醒的 startle 播完再演 AI 事件（队列留着）
@@ -716,26 +784,37 @@
     if (press && press.giggling) return;                // 痒着的时候不抢
     if (!aiCur) {
       if (aiQueue.length) startAi(aiQueue.shift());
-      else if (!sleeping && !yawning && !dragHover && L.busyMayStart(anim) && turnBusy(now)) startBusy();   // 睡着不自己醒：busy 事件到达时 onPetEvent 会 wake()
+      else if (!sleeping && !yawning && !dragHover && L.busyMayStart(anim) && turnBusy(now)) startBusy(now);   // 睡着不自己醒：busy 事件到达时 onPetEvent 会 wake()
       return;
     }
     const el = now - aiCur.t0;
     const loops = isLoop();
     // 当前动作至少播 1 秒；单次动作要播完整才切，循环动作过了 1 秒就能切
     if (aiQueue.length && el >= 1000 && (loops || anim.done)) { startAi(aiQueue.shift()); return; }
-    if (aiCur.item.busy) {                              // laptop 一直演到回合结束（或 3 分钟没动静）
-      if (!turnBusy(now)) { aiCur = null; act('idle'); }
+    if (aiCur.item.busy) {                              // 一直演到回合结束（或 BUSY_TTL_MS 没动静）
+      const it = aiCur.item;
+      if (!turnBusy(now)) { aiCur = null; busyFresh = false; act('idle'); return; }
+      const since = now - it.since, want = L.busyMove(since, it.first);
+      // 该换了：等当前这一圈演完（anim.i 回到 0）再换，免得半截动作被切掉；圈很长的话最多拖 2.5 秒
+      if (want !== it.move && (anim.i === 0 || since % L.BUSY_SWITCH_MS > 2500)) startAi({ ...it, move: want });
       return;
     }
     if (loops ? el >= aiCur.item.maxMs : anim.done) {
       aiCur = null;
-      if (turnBusy(now)) startBusy(); else act('idle'); // 回合还在：直接接 laptop，不闪一下 idle
+      if (turnBusy(now)) startBusy(now); else act('idle'); // 回合还在：直接接着忙，不闪一下 idle
     }
   }
   function onPetEvent(ev) {
     busySt = L.busyStep(busySt, ev, performance.now());
     const m = L.mapEvent(ev);
-    if (!m) { if (ev && ev.kind === 'notify' && ev.type === 'busy') { wake(); if (yawning) cancelYawn(); } return; }   // 新的一轮开始：和别的事件一样可以叫醒它，之后不会因为 busy 反复醒
+    if (!m) {
+      if (ev && ev.kind === 'notify' && ev.type === 'busy') {
+        busyFresh = true;
+        wake(); if (yawning) cancelYawn();
+        if (aiCur && aiCur.item.busy && mode === 'normal') startBusy(performance.now());   // 上一段忙还没收就又发了 prompt：重新从 ponder 开始
+      }
+      return;
+    }   // 新的一轮开始：和别的事件一样可以叫醒它，之后不会因为 busy 反复醒
     if (!detailsOn && m.label) m.label = null;          // 共享屏幕时不想露出文件名、命令
     wake();                                             // 睡着时先惊醒，AI 动作留在队列里等 startle 播完
     if (m.kind === 'say') { say(m.text, 4000); return; }
@@ -938,7 +1017,7 @@
       aiTick(t);
       if (bubble.text && !bubble.sticky && t > bubble.until) clearBubble();
       draw();
-      renderTag();
+      renderTag(t);
       place();
     }
   }
@@ -969,7 +1048,7 @@
       if (e.payload.scale !== K) await applyScale(e.payload.scale);
       ledgeOn = e.payload.ledges !== false; climbOn = e.payload.climb !== false;
       detailsOn = e.payload.details !== false;
-      if (!detailsOn) { aiQueue = aiQueue.map(x => ({ ...x, label: null })); if (aiCur) { aiCur.item.label = null; anim.label = null; } }   // 马上收掉已经在显示的（用户自己拖来砸的文件名不是 AI 的，留着）
+      if (!detailsOn) { aiQueue = aiQueue.map(x => ({ ...x, label: null })); if (aiCur) { aiCur.item.label = null; anim.label = null; tagReset(); } }   // 马上收掉已经在显示的（用户自己拖来砸的文件名不是 AI 的，留着）
       if (!ledgeOn) below = [];   // 站着的台面由 scanTick 在合适的时候让它掉下去
     });
     // 文件拖到哪了：拖到身上就转头看，离开身上就不看

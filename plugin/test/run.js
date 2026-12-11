@@ -220,7 +220,7 @@ test('run/search/web/agent 的 target 在 hook 进程里抹掉密钥', () => {
   assert.strictEqual(run('mysql -u root -p hunter2'), 'mysql -u root -p …');
   assert.strictEqual(run('mysql -uroot -phunter2'), 'mysql -uroot -p …');
   assert.strictEqual(run('PASSWORD=hunter2 node a.js'), 'PASSWORD=… node a.js');
-  assert.strictEqual(run('export GITHUB_TOKEN="abc def" && ls'), 'export GITHUB_TOKEN=… && ls');
+  assert.strictEqual(run('true && export GITHUB_TOKEN="abc def" && ls'), 'true && export GITHUB_TOKEN=… && ls');
   assert.strictEqual(run('curl -H "Authorization: Bearer abc.def" x'), 'curl -H "Authorization: …" x');
   assert.strictEqual(run('curl -H "authorization: token abc" x'), 'curl -H "authorization: …" x');
   assert.strictEqual(run('wget https://bob:s3cret@host/x'), 'wget https://bob:…@host/x');
@@ -251,13 +251,14 @@ test('run/search/web/agent 的 target 在 hook 进程里抹掉密钥', () => {
   assert.strictEqual(run('env -i FOO=1 mysql -pabc'), 'env -i FOO=1 mysql -p …');
   assert.strictEqual(run('sudo -u bob mkdir -p dir'), 'sudo -u bob mkdir -p dir');
   // 路径里的长目录名不抹
-  assert.strictEqual(run('cat /very-long-directory-name-here/a'), 'cat /very-long-directory-name-here/a');
+  assert.strictEqual(run('cat /very-long-directory-name-here/a'), 'cat a');            // 不抹，也缩成最后一段
+  assert.strictEqual(run('cat very-long-directory-name-here/a'), 'cat very-long-directory-name-here/a');
   assert.strictEqual(require(NOTIFY).maskSecrets('/home/user/very-long-directory-name-here/file.txt'), '/home/user/very-long-directory-name-here/file.txt');
   // 没有可疑内容的不动；19 个字符的不抹，20 个抹
   assert.strictEqual(run('npm run build -- --watch'), 'npm run build -- --watch');
   assert.strictEqual(run('echo ' + 'a'.repeat(19)), 'echo ' + 'a'.repeat(19));
   assert.strictEqual(run('echo ' + 'a'.repeat(20)), 'echo …');
-  // 先抹再截断：密钥不会因为被 40 字截断而露出半截
+  // 先抹再截断：密钥不会因为被 80 字截断而露出半截
   const t = run('echo ' + 'k'.repeat(25) + ' tail');
   assert(!t.includes('kkkk'), t);
   assert.strictEqual(toEvent(tool('Grep', { pattern: 'a'.repeat(30) })).target, '…');
@@ -267,13 +268,34 @@ test('run/search/web/agent 的 target 在 hook 进程里抹掉密钥', () => {
   assert.strictEqual(toEvent(tool('Read', { file_path: '/x/' + 'n'.repeat(25) + '.md' })).target, 'n'.repeat(25) + '.md');
 });
 
-test('toEvent：target 截断到 60 字，run 的命令截断到 40 字', () => {
+test('toEvent：target 截断到 60 字，run 的命令截断到 80 字', () => {
   const longName = 'a'.repeat(100) + '.txt';
   assert.strictEqual(toEvent(tool('Read', { file_path: longName })).target.length, 60);
-  const cmd = 'echo ' + '汉'.repeat(60);
+  const cmd = 'echo ' + '汉'.repeat(100);
   const ev = toEvent(tool('Bash', { command: cmd }));
   assert.strictEqual(ev.action, 'run');
-  assert.strictEqual(Array.from(ev.target).length, 40);
+  assert.strictEqual(Array.from(ev.target).length, 80);
+  // 密钥落在 80 字边界附近也不会露出半截：先抹再截
+  const edge = toEvent(tool('Bash', { command: 'echo ' + 'x'.repeat(70) + ' --token ' + 's'.repeat(30) })).target;
+  assert(!edge.includes('ssss'), edge);
+});
+
+test('toEvent：run 的命令跳过开头的铺垫、缩短绝对路径、去掉注释行', () => {
+  const run = (command) => toEvent(tool('Bash', { command })).target;
+  assert.strictEqual(run('cd /c/Users/me/proj && npm test'), 'npm test');
+  assert.strictEqual(run('cd C:\\Users\\me\\proj; source venv/bin/activate; export A=1\nset -euo pipefail\nFOO=bar && python "C:/Users/me/proj/foo.py" --x /q'), 'python "foo.py" --x /q');
+  assert.strictEqual(run('. ./env.sh && make'), 'make');
+  assert.strictEqual(run('cd a && cd b && git status'), 'git status');
+  assert.strictEqual(run('cd x'), 'cd x');                                   // 只有铺垫：保留
+  assert.strictEqual(run('export A=1 && FOO=2'), 'export A=1 && FOO=2');
+  assert.strictEqual(run('FOO=1 npm test'), 'FOO=1 npm test');               // 命令前缀的赋值是命令的一部分
+  assert.strictEqual(run('# build\n# again\nnode build.js'), 'node build.js');
+  assert.strictEqual(run('node /home/u/app/build.js --out=C:/o/dist/ 2>/dev/null'), 'node build.js --out=dist 2>/dev/null');
+  assert.strictEqual(run('cp "C:/Program Files/z/in file.txt" ./out/'), 'cp "in file.txt" ./out/');
+  assert.strictEqual(run('curl https://x.com/a/b/c -o ./a/b.zip'), 'curl https://x.com/a/b/c -o ./a/b.zip');   // URL、相对路径不动
+  assert.strictEqual(run('find / -name x'), 'find / -name x');
+  assert.strictEqual(run('cd x && export TOKEN=abcdef && ls'), 'ls');
+  assert.strictEqual(run('echo ' + 'word '.repeat(30)), ('echo ' + 'word '.repeat(30)).slice(0, 80).trimEnd());
 });
 
 // ---------- toEvent：delete 识别 ----------
@@ -577,7 +599,7 @@ test('MCP：握手、tools/list、tools/call、错误处理', async () => {
       assert.strictEqual(init.result.protocolVersion, '2025-06-18', '回显客户端版本');
       assert.deepStrictEqual(init.result.capabilities, { tools: {} });
       assert.strictEqual(init.result.serverInfo.name, 'clawd-pet');
-      assert.strictEqual(init.result.serverInfo.version, '0.4.0');
+      assert.strictEqual(init.result.serverInfo.version, '0.5.0');
       assert.ok(init.result.instructions.includes('pet_say'));
       mcp.notify('notifications/initialized', {});
 

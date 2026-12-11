@@ -21,8 +21,8 @@ Install one or the other, not both. Both register the same hooks, so every event
 
 ## What it does
 
-- Tool calls: reading, editing, searching, browsing, running commands, deleting files and dispatching subagents each get their own little act, with a small label of what it is working on (file name, start of the command, search term, site, task, tool name). Likely secrets in commands and queries are masked in the hook, before anything is sent. The pet's tray menu has a **Show work details** switch to hide all labels.
-- Session state: your prompt sent (Clawd pulls out a laptop and works alongside while the turn runs), waiting for your approval, waiting for input, turn finished, subagent finished, session start and end.
+- Tool calls: reading, editing, searching, browsing, running commands, deleting files and dispatching subagents each get their own little act, with little letters popping up for what it is working on (file name, the command, search term, site, task, tool name). Likely secrets in commands and queries are masked in the hook, before anything is sent. The pet's tray menu has a **Show work details** switch to hide all of it.
+- Session state: your prompt sent (Clawd ponders and works alongside on a laptop while the turn runs, including turns that started without a prompt, such as background work), waiting for your approval, waiting for input, turn finished, subagent finished, session start and end.
 - Two MCP tools: `pet_say` pops up a speech bubble, `pet_emote` plays a move. The AI uses them only occasionally, never to spam.
 
 ## The pet must be running
@@ -32,7 +32,7 @@ The plugin only sends events to a pet that is already running. If it isn't, noth
 ## Privacy
 
 - Events go to `127.0.0.1` only, never over the network.
-- Only tool names and short labels are sent: file names, search terms, a URL's domain, the start of a command (at most 40 characters), subagent descriptions. Never file contents or conversation text.
+- Only tool names and short labels are sent: file names, search terms, a URL's domain, a command (at most 80 characters, with leading `cd`/`export`-style setup skipped and absolute paths shortened to the file name), subagent descriptions. Never file contents or conversation text.
 - When the AI deletes files the pet only acts it out; it never deletes anything on the AI's behalf.
 
 ## Local tests
