@@ -1,0 +1,4 @@
+app/ui/art.local.js
+docs/media/preview.png
+node_modules/
+app/src-tauri/target/
