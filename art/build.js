@@ -1,7 +1,7 @@
 // 把 moves.js 里的动作预先算成逐帧方块，写成桌宠前端直接加载的数据。
 // 用法：
 //   node art/build.js           公开版 → app/ui/art.js（没有头上的花，进仓库）
-//   node art/build.js --flower  另外生成 app/ui/art.local.js（带花的私人版，不进仓库；桌宠有它就用它）
+//   node art/build.js --flower  另外生成 app/ui/art.local.js（带花的版本，不进仓库；桌宠有它就用它）
 // 改完 moves.js 后重跑。
 const fs = require('fs');
 const path = require('path');

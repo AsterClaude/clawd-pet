@@ -5,7 +5,7 @@ const C = {
   red: '#c6613f', cream: '#ebdbbc', gold: '#f2b84b', blue: '#8fb4d9', cookie: '#d9a35b', chip: '#7a4a2b',
   paper: '#f6f2e8', lens: '#d6e8f5',
 };
-// 头上的紫菀只给 Cake 的本地版：CLAWD_FLOWER=1 时才画（art/build.js --flower 会设）。公开版没有花。
+// 头上的紫菀默认不画：CLAWD_FLOWER=1（art/build.js --flower 会设）时才画。
 const HAS_FLOWER = process.env.CLAWD_FLOWER === '1';
 const FLOWER = ['..T..', '.PPP.', 'TPYPT', '.PPP.', '..T..'];
 const BLOOM = ['...T...', '..TPT..', '.TPPPT.', 'TPPYPPT', '.TPPPT.', '..TPT..', '...T...'];
